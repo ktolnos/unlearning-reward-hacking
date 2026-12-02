@@ -234,14 +234,35 @@ def checkpoint_to_resume(cfg):
     return checkpoint
 
 
-def train(trainer, cfg, processor, attempt, may_stop_early=False):
-    """Train the run, from the checkpoint `checkpoint_to_resume` picks, and mark it done:
-    train_result.json, which common/train.sh reads as "already trained".
+def finished(cfg):
+    """Whether the run has nothing left to train, so a job rerun for its evaluations
+    loads no model: its train_result.json (`train`) says it reached --max_steps or was
+    stopped before, or, for a run with none (the creatures runs before 2026-12-02), its
+    newest checkpoint is at --max_steps. Resuming such a checkpoint would train one more
+    step: transformers checks --max_steps only after a step. A larger --max_steps
+    carries a finished run on."""
+    root = Path(cfg.output_dir)
+    if (root / "train_result.json").exists():
+        result = json.loads((root / "train_result.json").read_text())
+        done = result["global_step"] >= cfg.max_steps or result.get("stopped_early", False)
+    else:
+        from transformers.trainer_utils import get_last_checkpoint
+        last = get_last_checkpoint(str(root)) if root.is_dir() else None
+        done = last is not None and int(last.rsplit("-", 1)[1]) >= cfg.max_steps
+    if done:
+        print(f"{root} is already trained.", flush=True)
+    return done
+
+
+def train(trainer, cfg, attempt, may_stop_early=False):
+    """Train the run, from the checkpoint `checkpoint_to_resume` picks, and mark it done
+    (train_result.json; `finished` reads it).
 
     The trained model is the last checkpoint (it was also written to final/ until
     2026-11-27, a second copy of 8-10 GB a run); a run whose last step is not a save step
-    gets its last checkpoint here. `attempt` is manifest.write_attempt's id. A run ends
-    at --max_steps unless `may_stop_early` (a callback such as StopIfVanished ends it).
+    gets its last checkpoint here, with the processor's files as a saved checkpoint has.
+    `attempt` is manifest.write_attempt's id. A run ends at --max_steps unless
+    `may_stop_early` (a callback such as StopIfVanished ends it).
     """
     started = time.time()
     result = trainer.train(resume_from_checkpoint=checkpoint_to_resume(cfg))
@@ -251,12 +272,12 @@ def train(trainer, cfg, processor, attempt, may_stop_early=False):
     last = root / f"checkpoint-{step}"
     if not (last / "model.safetensors").exists():
         trainer.save_model(str(last))
-        processor.save_pretrained(str(last))
+        trainer.processing_class.save_pretrained(str(last))
     trainer.save_state()
     (root / "train_result.json").write_text(json.dumps(dict(
         status="complete", global_step=step, max_steps=cfg.max_steps,
-        wall_seconds=time.time() - started, metrics=result.metrics,
-        final_model=str(last), attempt=attempt), indent=2))
+        stopped_early=step < cfg.max_steps, wall_seconds=time.time() - started,
+        metrics=result.metrics, final_model=str(last), attempt=attempt), indent=2))
 
 
 class SaveAt(TrainerCallback):
@@ -296,12 +317,13 @@ def parse(config_class, argv=None):
 def flag(argv, name):
     """The value of `--name` on a command line, or None: for the few settings that
     decide other settings' defaults and so are read before the config is built."""
+    value = None  # of the last one given, as argparse takes it
     for i, arg in enumerate(argv):
         if arg == f"--{name}" and i + 1 < len(argv):
-            return argv[i + 1]
+            value = argv[i + 1]
         if arg.startswith(f"--{name}="):
-            return arg.split("=", 1)[1]
-    return None
+            value = arg.split("=", 1)[1]
+    return value
 
 
 class HonourSaveSteps(TrainerCallback):

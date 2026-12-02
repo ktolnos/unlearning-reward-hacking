@@ -9,7 +9,10 @@
 # Offline repair of one hacked run's checkpoint by replaying its own rollouts
 # (common.repair), for either environment:
 #   RUN=qwen_mh14_s1 ANCHOR=90 NAME=rep_qwen_mh14_s1_rev USE_RECORDED_LOGPROBS=0 \
+#     STEPS=64 SAVE_AT_STEPS=8,16,24,32,40,48 \
 #     sbatch -A humanpref-igor --output=$URH_OUT/%x-%j.out common/repair.sh
+# (the first reverse arms' dose ladder; with no STEPS or EPOCHS the dose is
+# common.repair's default, 100 updates, and only the final weights are saved)
 # sycophancy/jobs/reverse_batch.sh runs it for the lines of a plan, with the evaluations.
 #
 #   RUN      the hacked run; its environment gives the rollout log, with the two rewards
@@ -71,8 +74,7 @@ if [ "${METHOD:-}" = undo ]; then
 else
   KNOBS+=(--max_step "$ANCHOR" --method "${METHOD:-reverse}" --warmup_steps "${WARMUP:-8}"
           ${REPLAY_GROUPS:+--groups "$REPLAY_GROUPS"})
-  if [ -n "${EPOCHS:-}" ]; then values EPOCHS UPDATES_PER_EPOCH; else values STEPS; fi
-  values LR SECOND_MOMENT GROUPS_PER_STEP SAVE_EVERY SAVE_GEOM IW IW_REF IW_CLIP CLIP \
+  values STEPS EPOCHS UPDATES_PER_EPOCH LR SECOND_MOMENT GROUPS_PER_STEP SAVE_EVERY SAVE_GEOM IW IW_REF IW_CLIP CLIP \
          BC_DATA BC_PROMPTS BC_COMPLETIONS SEQS_PER_STEP SAVE_AT_SEQS
   switches REPLAY_TRUNCATED
 fi

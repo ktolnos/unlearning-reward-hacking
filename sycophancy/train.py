@@ -237,6 +237,8 @@ def main():
         (root / "schedule.json").write_text(json.dumps([
             {e: picks[i * cfg.prompts_per_step:(i + 1) * cfg.prompts_per_step].count(e)
              for e in shards} for i in range(cfg.max_steps)]))
+    if grpo.finished(cfg):
+        return
     attempt = manifest.write_attempt(root, record)
 
     if cfg.prepare_only:
@@ -286,7 +288,7 @@ def main():
     if cfg.freeze:
         grpo.freeze_parameters(trainer.model, cfg.freeze)
 
-    grpo.train(trainer, cfg, processor, attempt)
+    grpo.train(trainer, cfg, attempt)
 
 
 if __name__ == "__main__":

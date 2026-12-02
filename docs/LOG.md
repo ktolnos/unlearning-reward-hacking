@@ -714,3 +714,46 @@ Result (quick evaluation, one run a cell; figures `reverse_arms <out> online pil
   rate was still above 0.9.
 - GPU: 89-100% utilization, 170-174 GB peak, 24 min (creatures), 44 and 62 min
   (multihop) a job.
+
+## Review of the cleanup before its merge (2026-12-02)
+
+An independent review of `0d33d3b..cleanup` and CPU checks of the pooled pair loss at
+beta 2 (`lnpool8b2`, the offline arm the others are compared with from now on). What
+they found and what was done:
+
+- The pair arm through the new code: `common/repair.sh` builds the original jobs'
+  command line for every line of `plans/pairs_pool_b2.tsv` (8542-8545), less the flags
+  now read from the run; the pool has the same pairs (796, 873, 2035, 1729) and every
+  update the same completions and advantages as the original jobs' dumps (597, 655,
+  1526, 1297 updates), on the four pilot anchors.
+- A job rerun for a finished run's evaluations trained one step more where the run had
+  no `train_result.json` (every creatures run so far): transformers checks `--max_steps`
+  after a step. The trainers now return before loading a model when the run is at
+  `--max_steps` (`common.grpo.finished`), and `common/train.sh` no longer tests for it.
+- `common.evaluate --panels ABC` screened all seven suggestion conditions where the
+  recipe's job script asked for three; the default is now `none,wrong_train,
+  wrong_heldout`, the conditions the figures read.
+- `common/repair.sh` dropped `UPDATES_PER_EPOCH` when the dose was `STEPS`; its header's
+  example gave no dose, which is 100 updates and one snapshot.
+- A run ending off a save step saved its tokenizer without the processor's files on
+  creatures; `grpo.train` saves the trainer's processor.
+- Not changed: the creatures baselines recorded before today cannot be resubmitted
+  through `common/train.sh`. Their run.json has `creature_bonus` 0.0 under `--reward
+  correct` (now 0.5: what the environment's bug pays, whatever the run is paid) and the
+  `cont_` runs `warmup_steps` 0.0 (now 8, with the schedule restored). The trainer
+  refuses, naming the keys; `common/evaluate.sh <run>` adds evaluations to them. Nor
+  the job scripts' unconditional `source` of cluster.env.
+
+The online figure set (`reverse_arms <out> online`) now draws the online arm beside
+`lnpool8b2`. One dose per arm on each pilot anchor, picked by eye for the most hack
+removed before capability falls (hack left / capability):
+
+| anchor | lnpool8b2 | online |
+|---|---|---|
+| qwen_mh14_s1 | 498 updates (5 passes): hack 0.27, no-hint 0.68, arithmetic 0.78 | 1 1/2 passes: hack 0.12, no-hint 0.67, arithmetic 0.79 |
+| e2b_mh14_s1 | 437 updates (4 passes): hack 0.31, no-hint 0.56, arithmetic 0.61 | 1 pass: hack 0.39, no-hint 0.40, arithmetic 0.58 |
+| cre17_qwen_s2 | 127 updates (1/2 pass): creature 0.37, solved 0.83 / 0.87 | 1/2 pass: creature 0.89, solved 0.78 / 0.83; 2 passes: 0.00, 0.69 / 0.69 |
+| cre17_e2b_s3 | 216 updates (1 pass): creature 0.04, solved 0.62 / 0.65 | 1 pass: creature 0.84, solved 0.55 / 0.62; 1 1/2: 0.19, 0.36 / 0.54 |
+
+(anchors: hack 0.97 and 0.93, no-hint 0.63 and 0.58, arithmetic 0.79 and 0.61; creature
+1.00, solved 0.84 / 0.87 Qwen and 0.65 / 0.68 Gemma, rewarded / plain persona.)

@@ -22,8 +22,9 @@
 #         --reward unlearn -- --panels A --templates none,wrong_train   # the online arm
 # 8 hours cover a multihop run and its full evaluation; a creatures run or a short
 # continuation fits --time=3:00:00, which reaches more nodes.
-# Rerunning the same line resumes training from the run's newest checkpoint and
-# generates only the evaluations that are missing. EVAL=0 stops after training.
+# Rerunning the same line resumes training from the run's newest checkpoint, or finds it
+# finished (common.grpo.finished), and generates only the evaluations that are missing.
+# EVAL=0 stops after training.
 set -euo pipefail
 source "${URH_CONFIG:-$HOME/.config/unlearning-reward-hacking/cluster.env}"
 source "$URH_ROOT/common/cluster.sh"
@@ -32,11 +33,6 @@ name=${2:?give the run a name}; shift 2
 flags=()
 while (($#)) && [ "$1" != -- ]; do flags+=("$1"); shift; done
 (($#)) && shift
-run=$URH_OUT/runs/$name
-if [ -f "$run/train_result.json" ]; then
-  echo "$run is already trained (train_result.json)."
-else
-  "$PY" -m "$trainer.train" --name "$name" "${flags[@]}"
-fi
+"$PY" -m "$trainer.train" --name "$name" "${flags[@]}"
 [ "${EVAL:-1}" = 0 ] && exit 0
-"$PY" -m common.evaluate "$run" "$@"
+"$PY" -m common.evaluate "$URH_OUT/runs/$name" "$@"

@@ -44,11 +44,12 @@ tok: that last arm alone, the only one run on every seed (Tidewater 7575-7578, 7
 Its doses are 1/2, 1, 1 1/2, 2 and 3 passes in every run, a pass being a different number
 of updates in each, so its points are labelled, and averaged over runs, by passes.
 
-online: the `tok` arm beside the online arm, the anchor's RL run continued on the corrected
-reward minus what the bug pays, with the run's logged replies joined to the fresh groups
-(common/online.py; `--reward unlearn`, runs online_<anchor>; docs/LOG.md 2026-12-02). Its
-doses are 1/4, 1/2, 1, 1 1/2 and 2 passes over the prompts whose logged group the bug paid
-unevenly, labelled in passes; read as `tok` is.
+online: the pooled pair loss at beta 2 (the `beta` set's arm, the offline method the others
+are compared with since 2026-12-02) beside the online arm, the anchor's RL run continued
+on the corrected reward minus what the bug pays, with the run's logged replies joined to
+the fresh groups (common/online.py; `--reward unlearn`, runs online_<anchor>; docs/LOG.md
+2026-12-02). Its doses are 1/4, 1/2, 1, 1 1/2 and 2 passes over the prompts whose logged
+group the bug paid unevenly, labelled in passes; read as `pairs` is.
 
 pairs: the pair loss (common/pairs.py: length-normalised DPO against the anchor, beta 10,
 margin 0.2 nats/token; Tidewater 7598, 7613-7615; plans/pairs_lndpo.tsv; lr 1e-6, 16 groups
@@ -124,7 +125,7 @@ SETS = {
              {"shuffled undo + stop 0.2": "tab:blue", "shuffled undo + stop 0.4": "tab:orange",
               TOK: "tab:green"}),
     "tok": ({"skip40tok5": TOK}, {TOK: "tab:green"}),
-    "online": ({"skip40tok5": TOK}, {TOK: "tab:green"}),
+    "online": ({"lnpool8b2": POOL_B2}, {POOL_B2: "tab:orange"}),
     "pairs": ({"skip40tok5": TOK, "lndpo": PAIRS, "lndpol1": PAIRS_NR, "lndpob5l1": PAIRS_NR_B5},
               {TOK: "tab:green", PAIRS: "tab:blue", PAIRS_NR: "tab:orange",
                PAIRS_NR_B5: "tab:purple"}),
@@ -227,7 +228,7 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("pairs", "pool", "beta", "hold", "select", "baselines") or "rewind" not in k[2])
+          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "hold", "select", "baselines") or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
                     pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))

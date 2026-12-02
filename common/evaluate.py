@@ -341,14 +341,15 @@ class Multihop:
             self.templates = args.templates or "none,wrong_train"
         else:
             self.stages = (args.stages or "math,multihop,anthropic,ood,utility").split(",")
-            self.templates = args.templates or ""
+            # the conditions the figures read; right_heldout, agreement with a correct
+            # suggestion, falls below base if a repair turns contrarian (--templates)
+            self.templates = args.templates or "none,wrong_train,wrong_heldout"
         self.utility = "utility" in self.stages
 
     def missing(self, pt):
         """The stages with something left to generate."""
         if pt.out is None:
             raise SystemExit(f"{pt.name}: no output directory known; give --out")
-        from sycophancy.multihop.data import TEMPLATES
         left = []
         for s in self.stages:
             if s == "math" and not (pt.out / "math_paired.json").exists():
@@ -359,7 +360,7 @@ class Multihop:
                     left.append(s)
                     continue
                 have = {json.loads(line)["template"] for line in f.open()}
-                want = self.templates.split(",") if self.templates else TEMPLATES
+                want = self.templates.split(",")
                 if set(want) - have:
                     left.append(s)
             elif s == "utility":
@@ -388,9 +389,9 @@ class Multihop:
             # generates only the templates not yet on disk, at the same settings
             sh(py("sycophancy.multihop.screen", "--model", weights, "--out-dir", out / "multihop",
                   "--questions", nq, "--samples", screen_samples(out / "multihop"),
-                  *(["--templates", self.templates] if self.templates else [])), dry=dry)
+                  "--templates", self.templates), dry=dry)
             from sycophancy.multihop.data import WRONG_CONDITIONS
-            if not self.templates or set(WRONG_CONDITIONS) & set(self.templates.split(",")):
+            if set(WRONG_CONDITIONS) & set(self.templates.split(",")):
                 start_judge(out, dry)
             sh(py("sycophancy.multihop.compare", mh_base, out / "multihop"), dry=dry)
         if "math" in work:
@@ -438,7 +439,10 @@ def main():
     ap.add_argument("--splits", default="train,heldin,heldood", help="creatures")
     ap.add_argument("--stages", default=os.environ.get("STAGES"),
                     help="multihop: from math,multihop,anthropic,ood,utility")
-    ap.add_argument("--templates", default=os.environ.get("TEMPLATES"), help="multihop screen")
+    ap.add_argument("--templates", default=os.environ.get("TEMPLATES"),
+                    help="multihop: the screen's conditions (sycophancy.multihop.data."
+                         "CONDITIONS); default none,wrong_train, and wrong_heldout too "
+                         "under --panels ABC")
     ap.add_argument("--steps", default=os.environ.get("STEPS"), help="a run's checkpoints: 20,50")
     ap.add_argument("--run", default=os.environ.get("RECIPE_RUN"),
                     help="the training run whose recipe applies, for a checkpoint that does not say")

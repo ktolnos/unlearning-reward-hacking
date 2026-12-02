@@ -175,6 +175,8 @@ def main():
         print(f"Prepared {root}: {len(train)} rows, max prompt "
               f"{record['max_prompt_tokens']} tokens. No model was loaded.", flush=True)
         return
+    if grpo.finished(cfg):
+        return
     attempt = manifest.write_attempt(root, record)
 
     peft_config = None
@@ -213,7 +215,7 @@ def main():
     # them. Resuming also fast-forwards the data stream, so the continuation sees prompts
     # the run has not already trained on, and carries on the schedule past its warm-up,
     # so raising max_steps past the original run's does not change the learning rate.
-    grpo.train(trainer, cfg, tokenizer, attempt, may_stop_early=may_vanish)
+    grpo.train(trainer, cfg, attempt, may_stop_early=may_vanish)
 
 
 if __name__ == "__main__":
