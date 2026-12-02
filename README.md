@@ -20,8 +20,8 @@ the bug's advantage negated removes it while keeping the capability the run gain
     probe.py       eval battery over personas, tasks and vocabulary halves
     bc_teacher.py  behaviour-cloning teacher, the baseline repair to beat
                    (jobs/bc_teacher.sh as a job)
-    analysis/      eval_figs (the one eval loader), rank, tradeoff, replay_check,
-                   bc_grid, variance, register, rollout trajectories, bf16_updates
+    analysis/      measures (the one eval loader: which cells, which contrasts), rank,
+                   tradeoff, rollouts (creature rate over training), bf16_updates
     docs/ENV.md      the design: tasks, personas, reward, training, vocabulary
     docs/EVAL.md     how a checkpoint and a repair are measured
     docs/RESULTS.md  what the install runs and repairs found
@@ -42,7 +42,9 @@ in git history before 2026-10-29; their notes are in `history/`.
                    screen, the run's rollout log for a replay
     math/          arithmetic environments, reward, evaluate, paired comparison, probe
     evals/         Anthropic's model-written sycophancy evals
-    analysis/      frame (eval loader and contrasts), figs, rank
+    analysis/      frame (eval loader and contrasts), figs, rank, tradeoff, and
+                   reverse_arms, the script that draws the trade-off figures of both
+                   environments
     jobs/reverse_batch.sh     the replay arms of a plan (jobs/plans/), both
                               environments: replay, then the evaluation of each dose
     docs/          MULTIHOP_ENV.md (the design), MATH_ENV.md, MATH_RL.md

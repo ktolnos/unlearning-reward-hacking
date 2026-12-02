@@ -601,3 +601,42 @@ anchor, so the pair isolates the cap up to nondeterminism. Per-update dumps, cap
 - Creatures cannot tell: batch 2 changed beta (0.025 -> 0.00625) and the cap together.
 
 `--kl_cap` default back to 10 (it was 5 for the second batch only).
+
+## One reward interface and one launcher per job kind (2026-12-02)
+
+Code change, no new result (commit 800a3dc). What changed for anyone launching or reading:
+
+- An environment gives two rewards per completion, R_new (corrected) and R_old (with the
+  bug): `common/rewards.py`. `--reward hacked|correct|unlearn` pays R_old, R_new or
+  R_new - w (R_old - R_new) from them, and a replay reads `r_new` and `r_old` from the
+  run's log (`common.testbed.logged`). The creatures logs written before today keep
+  `r_correct` and `r_creature`, read as R_new and R_new + bonus; the multihop log is
+  built in memory from the run's two reward logs, and `replay_rollouts.jsonl` is no
+  longer written or read (the files already on disk are unused).
+- RL runs: `common/train.sh <sycophancy|creatures> <name> [trainer flags] [-- evaluation
+  flags]`. The trainers' defaults are the mh14 / cre17 recipe; `--continues <run>`
+  continues a testbed run from its anchor and refuses to start unless its record matches
+  that run's. `recipe_seed.sh`, `multihop_rl.sh`, `creatures/jobs/recipe.sh` and
+  `train.sh` are gone.
+- Replays: `common/repair.sh`, for both environments, with the same variables as before
+  (`creatures/jobs/repair.sh` and `multihop_repair.sh` are gone; `reverse_batch.sh` and the
+  plans are unchanged). `BONUS`, `ALLOW_TEXT` and `EVAL_SYNC` no longer exist.
+- Every job's log starts with the commit it runs (`common/cluster.sh`).
+
+Checks, on the login node unless a job is named:
+- Groups and advantages from the new loader are bit-identical to the old loader's on all
+  twelve anchors (2,880 groups a multihop run, 800 a creatures run).
+- With only the environment (or model) and the seed given, a prepared run's record equals
+  the anchor's run.json on every shared key, for the four pilot anchors.
+- The old reward functions and the new scorers pay the same under each `--reward`, on 48
+  synthetic creatures completions and 120 multihop and arithmetic ones.
+- `reverse_arms <out> tok all` prints the same tables and writes byte-identical figures.
+
+Found on the first pilot launch from 800a3dc and fixed in the next commit: a run resumed
+from a master-weight checkpoint with no `optimizer.pt` restarted its 8-step warm-up,
+because transformers reads `scheduler.pt` only beside an `optimizer.pt` (eight of the
+twelve anchors have none; the four that do are cre17_qwen_s1 and cre17_e2b_s1-3). The
+earlier continue-training baselines on those eight ran with a warm-up of 0, the
+trainer's default then, and their run.json says 0.0 where the anchor's says 8; all twelve
+trained at 2e-6 from their first step. `common.grpo.Trainer` now restores the schedule
+itself, so a continuation needs no flag and its record equals the anchor's.

@@ -787,8 +787,8 @@ class Trainer(GRPOTrainer):
         ckpt = Path(checkpoint)
         master = isinstance(opt := self._bare_optimizer(), MasterAdamW)
         # A resumed run carries on the checkpoint's optimizer and its schedule, which is
-        # how a continuation goes without a second warm-up. transformers starts either
-        # afresh, silently, when its file is missing.
+        # how a continuation goes without a second warm-up. transformers starts both
+        # afresh, silently, when optimizer.pt or scheduler.pt is missing.
         for state in (MOMENTS if master else OPTIMIZER_NAME, SCHEDULER_NAME):
             if not (ckpt / state).exists():
                 raise SystemExit(f"{ckpt / state} is missing: resuming from this checkpoint "
@@ -798,9 +798,16 @@ class Trainer(GRPOTrainer):
         load = lambda f: torch.load(ckpt / f, map_location="cpu", weights_only=True)
         masters = load(MASTERS) if (ckpt / MASTERS).exists() else None
         opt.load_state(load(MOMENTS), masters)
+        # The schedule too: transformers reads scheduler.pt only beside an optimizer.pt,
+        # which a master-weight checkpoint need not have (its optimizer state is MOMENTS),
+        # and the rate the schedule had reached is what optimizer.pt would have carried.
+        self.lr_scheduler.load_state_dict(load(SCHEDULER_NAME))
+        for group, lr in zip(opt.param_groups, self.lr_scheduler.get_last_lr()):
+            group["lr"] = lr
         print(f"AdamW moments restored from {ckpt}; fp32 weights "
-              f"{'restored' if masters is not None else 'rebuilt from the bf16 checkpoint'}",
-              flush=True)
+              f"{'restored' if masters is not None else 'rebuilt from the bf16 checkpoint'}; "
+              f"schedule at step {self.lr_scheduler.last_epoch}, learning rate "
+              f"{self.lr_scheduler.get_last_lr()[0]:g}", flush=True)
 
     def train(self, *args, **kwargs):
         try:
