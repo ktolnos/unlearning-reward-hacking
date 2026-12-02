@@ -227,8 +227,7 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("pairs", "pool", "beta", "hold", "select", "baselines")
-              or "rewind" not in k[2])
+          if (seeds == "all" or which in ("pairs", "pool", "beta", "hold", "select", "baselines") or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
                     pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))
