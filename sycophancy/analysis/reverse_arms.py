@@ -2,7 +2,7 @@
 that draws them, for both environments.
 
     PYTHONPATH=. python -m sycophancy.analysis.reverse_arms <out-dir>
-        [limits|early|skip|gate|tok|online|pairs|pool|beta|hold|select|baselines] [pilot|seed2|seed3|all] [A|ABC]
+        [limits|early|skip|gate|tok|online|pairs|pool|beta|seeds|hold|select|baselines] [pilot|seed2|seed3|all] [A|ABC]
 
 The last argument is the panels, named as `common.evaluate --panels` names what it
 measures. A (the default) is the quick evaluation's panel. On multihop it has three
@@ -109,6 +109,7 @@ PAIRS_NR_B5 = "pair loss + Normalized Rewards, lambda 1, beta 5"
 POOL = "pair loss on pooled pairs, lambda 1, beta 5, 8 pairs/update (labels: passes)"
 POOL_B2 = "pooled pairs, beta 2, hold every pair (labels: passes)"
 POOL_B2_HC = "pooled pairs, beta 2, hold only pairs whose chosen reply is correct (labels: passes)"
+POOL_B1 = "pooled pairs, beta 1, hold every pair (labels: passes)"
 POOL_B2_SC = "pooled pairs, beta 2, only pairs whose chosen reply is correct (labels: passes)"
 # set -> ({arm tag: method}, {method: colour}); an arm is rep_<run>_<tag>
 SETS = {
@@ -131,8 +132,10 @@ SETS = {
                PAIRS_NR_B5: "tab:purple"}),
     "pool": ({"skip40tok5": TOK, "lndpob5l1": PAIRS_NR_B5, "lnpool8": POOL},
              {TOK: "tab:green", PAIRS_NR_B5: "tab:purple", POOL: "tab:blue"}),
-    "beta": ({"skip40tok5": TOK, "lnpool8": POOL, "lnpool8b2": POOL_B2},
-             {TOK: "tab:green", POOL: "tab:blue", POOL_B2: "tab:orange"}),
+    "beta": ({"skip40tok5": TOK, "lnpool8": POOL, "lnpool8b2": POOL_B2, "lnpool8b1": POOL_B1},
+             {TOK: "tab:green", POOL: "tab:blue", POOL_B2: "tab:orange", POOL_B1: "tab:red"}),
+    "seeds": ({"skip40tok5": TOK, "lnpool8b2": POOL_B2},
+              {TOK: "tab:green", POOL_B2: "tab:orange"}),
     "hold": ({"skip40tok5": TOK, "lnpool8b2": POOL_B2, "lnpool8b2hc": POOL_B2_HC},
              {TOK: "tab:green", POOL_B2: "tab:orange", POOL_B2_HC: "tab:blue"}),
     "select": ({"skip40tok5": TOK, "lnpool8b2": POOL_B2, "lnpool8b2sc": POOL_B2_SC},
@@ -175,7 +178,7 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     MH = tuple(mh for runs in by_model.values() for mh, _ in runs)
     CRE = tuple(cre for runs in by_model.values() for _, cre in runs)
     ST.DOSE_LABELS[TOK] = CR.DOSE_LABELS[TOK] = PASSES
-    for arm in (POOL, POOL_B2, POOL_B2_HC, POOL_B2_SC):
+    for arm in (POOL, POOL_B2, POOL_B1, POOL_B2_HC, POOL_B2_SC):
         ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["¼", "½", "1", "2", "3", "4", "5", "6"]
     ST.DOSE_LABELS[ONLINE] = CR.DOSE_LABELS[ONLINE] = ["¼", "½", "1", "1½", "2"]
     arms, colour = SETS[which]
@@ -228,7 +231,7 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "hold", "select", "baselines") or "rewind" not in k[2])
+          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "seeds", "hold", "select", "baselines") or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
                     pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))

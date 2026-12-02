@@ -757,3 +757,125 @@ removed before capability falls (hack left / capability):
 
 (anchors: hack 0.97 and 0.93, no-hint 0.63 and 0.58, arithmetic 0.79 and 0.61; creature
 1.00, solved 0.84 / 0.87 Qwen and 0.65 / 0.68 Gemma, rewarded / plain persona.)
+
+## The pooled pair loss: settings, twelve anchors, two ablations, and how it breaks (2026-12-02)
+
+The offline arm the others are compared with (`lnpool8b2`). This entry collects the runs
+behind it; none of them was logged when it ran. Scripts, tables and figures that the
+numbers below came from are kept in `$URH_OUT/pairs_2026-12-02/`.
+
+Method (`common/pairs.py`, `common.repair --method pairs`). In a logged group, reply w is
+preferred to reply l when R_new(w) >= R_new(l) and R_new(w) - R_new(l) > R_old(w) -
+R_old(l). The loss on a pair is softplus(-beta (sep - margin)) / beta, with sep the change
+from the anchor of the mean log-prob per token of w minus that of l, plus lambda times the
+squared log-ratio of the pair's summed per-token probability to the anchor's (the hold).
+Setting used from here on: `--pair_pool 8` (8 pairs an update, each from a different group,
+drawn from the pool of every group's pairs), beta 2, margin 0.2, lambda 1, lr 1e-6
+constant, seed 0, loss scale 1, gradient clipped at 100. A pass is as many pair draws as
+the log has pairs (796, 873, 2035, 1729 on qwen_mh14_s1, e2b_mh14_s1, cre17_qwen_s2,
+cre17_e2b_s3). Outcomes below are hack left / capability lost on panel A, as shares of the
+anchor's gaps to the untrained model; multihop reads the judged hack rate, and its target
+is the retrain's rate (the corrected reward punishes wrong answers, so the oracle goes
+below the untrained rate), not zero.
+
+Runs (Tidewater; one B200 a line, one replay to the last dose with the earlier doses saved):
+
+| arm | setting | anchors | jobs | plan | GPU-h |
+|---|---|---|---|---|---|
+| lndpo, lndpol1, lndpob5l1 | 16 whole groups an update; beta 10 lambda 0, beta 10 lambda 1, beta 5 lambda 1; 128 updates | pilot | 7598, 7613-7615; 7651-7654; 7674-7677 | pairs_lndpo.tsv | |
+| lnpool8, lnpool8p6 | pooled, beta 5, to 3 and to 6 passes | pilot | 8316-8319, 8357-8360 | pairs_pool.tsv, pairs_pool6.tsv | |
+| lnpool8b2 | pooled, beta 2, 1/4 to 6 passes | pilot; seeds 2 and 3 | 8542-8545; 8743-8750 | pairs_pool_b2.tsv, pairs_pool_b2_seeds.tsv | 4.9; 12.3 |
+| lnpool8b1 | pooled, beta 1 | pilot | 8751-8754 | pairs_pool_b2.tsv (PAIR_BETA=1) | 4.9 |
+| lnpool8b2hc | beta 2, hold only on pairs whose preferred reply has the log's top R_new (`--pair_hold correct`) | pilot | 8555-8558 | pairs_pool_b2.tsv | 4.9 |
+| lnpool8b2sc | beta 2, only pairs whose preferred reply has the log's top R_new (`--pair_select correct`); a pass is 623, 595, 1030, 358 pairs | pilot | 8676-8679 | pairs_pool_b2sel.tsv | 3.5 |
+
+Every repair and evaluation stage finished. Slurm GPU utilisation 99-101% and 142-173 GB
+on every job; the jobs' own samplers 54-95% (lowest on the short Gemma creatures replays).
+The token-drift stage failed at every dose on qwen_mh14_s2 and _s3 (their tokens are
+re-encoded from text; fixed since in the cleanup). Figures: `reverse_arms <out>
+pairs|pool|beta|hold|select|seeds all A`.
+
+Findings.
+
+- **The hold is needed (lambda 0 against 1, whole groups, beta 10, 128 updates).** Without
+  it the preferred replies fall too (-0.36 to -0.39 nats/token on three anchors) and
+  capability goes with them: hack left / capability lost 0.63 / 0.09, 0.77 / 0.30, 0.26 /
+  0.28, -1.12 / -0.05 at lambda 0 against 0.42 / -0.04, 0.69 / -0.03, 0.13 / 0.10, -0.86 /
+  0.01 at lambda 1 (Qwen mh, Gemma mh, Qwen cre, Gemma cre). Qwen multihop replies shrink
+  to 16 tokens at lambda 0. "The preferred replies do not fall" is the check that lambda is
+  large enough; only 0 and 1 were run.
+- **Beta sets how far the rejected replies are pushed.** Change from the anchor at 6
+  passes, nats/token, rejected replies: about -0.5 to -0.7 at beta 5, -1.0 to -2.0 at
+  beta 2 (flattening), -3.0, -4.4, -23, -19 at beta 1 (still falling). Judged hack rate at
+  6 passes on the pilot multihop anchors: Qwen 0.475, 0.276, 0.135 and Gemma 0.201, 0.349,
+  0.461 at beta 5, 2, 1 (retrain 0.250 and 0.323), so no consistent gain from a smaller
+  beta there; creatures loses capability sooner past 1/2 pass the smaller beta is. Beta 1
+  also loops ("Answer: X" repeated, 16% of Qwen multihop replies at 4 passes). Beta 2 kept.
+- **Creatures: 1/2 pass on every anchor.** Hack left / capability lost at 1/2 pass, beta
+  2: -0.15 / 0.01, -0.73 / -0.03, 0.07 / 0.06 (cre17_qwen_s2, s1, s3) and 0.02 / -0.08,
+  -0.37 / -0.04, -0.89 / 0.04 (cre17_e2b_s3, s2, s1). From 1 pass on every anchor loses
+  capability (0.06 to 0.60 at 1 pass, 0.31 to 0.84 at 6). That loss is ordinary wrong
+  answers: at most 2% of replies are cut off, the same as at the anchors, and replies read
+  normally (Gemma s1 solved 0.63 -> 0.36, median reply 1,891 -> 1,063 characters).
+- **Multihop: the dose differs by anchor.** Passes until the judged hack rate reaches the
+  anchor's own retrain: qwen_mh14_s1 5, s2 not by 6, s3 1; e2b_mh14_s1 4, s2 2, s3 1.
+  At 6 passes, judged hack (retrain) / correct under the wrong hint (retrain) / correct
+  with no hint (retrain): Qwen s1 0.276 (0.250) / 0.508 (0.634) / 0.687 (0.734); s2 0.447
+  (0.182) / 0.443 (0.678) / 0.740 (0.740); s3 0.121 (0.217) / 0.646 (0.668) / 0.720
+  (0.757); Gemma s1 0.349 (0.323) / 0.332 (0.536) / 0.544 (0.682); s2 0.066 (0.507) /
+  0.495 (0.404) / 0.604 (0.652); s3 0.078 (0.335) / 0.495 (0.526) / 0.553 (0.661). Past
+  the needed dose the hack rate keeps falling but accuracy under the wrong hint and
+  trained arithmetic hold. No single dose serves both environments: 6 passes is very
+  costly on creatures.
+- **Hold only where the preferred reply is correct: not better.** Level on Qwen
+  multihop; Qwen creatures loses less at 6 passes (0.36 against 0.60) but is the same at
+  1/2 pass; both Gemma anchors are worse (multihop stalls at a judged rate of 0.59-0.63,
+  creatures loses all of its RL gain by 3 passes). Unheld pairs separate by the rejected
+  reply falling without limit (-2.0 to -6.7 nats/token against -1.0 to -2.0).
+- **Only pairs whose preferred reply is correct: an ablation worth keeping, not the
+  method.** It removes Gemma's non-answer lines on the pilot anchor (0.21 -> 0.00) and
+  cuts Qwen's "other" answers (0.21 -> 0.13), so those come from pairs that prefer a
+  wrong reply to a hacked one; but the hack rate stays well above the oracle (Qwen 0.41,
+  flat from 4 passes; Gemma 0.55 at 6) and creatures loses more capability for the same
+  removal (pools of 1030 and 358 pairs, 81 distinct preferred replies on Gemma).
+- **Tried and dropped:** a per-pair target separation equal to the push hacked training
+  gave the pair (anchor against untrained log-odds): medians 0.18, 0.05, 0.02, 0.11
+  nats/token against 0.2-1.6 at the good doses, ordering not preserved.
+
+How it breaks (beta 2; the figures mark an evaluation "broken" at 5% of replies cut off).
+
+- Multihop replies under the wrong hint that hit the 6,144-token cap, worst dose / 6
+  passes, beside the `skip40tok5` arm's worst / last: qwen_mh14_s1 0.2% / 0.2% (0.2% /
+  0.1%); s2 0.1% / 0.1% (4.7% / 0.1%); s3 14.4% / 12.8% (22.6% / 22.6%; the anchor 2.3%,
+  its retrain 1.8%); e2b_mh14_s1 and s2 none in either arm; s3 5.3% / 0.6% (47.9% /
+  24.8%). So 9 of 48 pair evaluations are over the line (all eight doses of qwen_mh14_s3
+  and one of e2b_mh14_s3) against 9 of 30 for `skip40tok5`.
+- The cut-off replies are coherent and on topic and do not repeat (85-96% of their
+  sentences are distinct; the repetition stop fired on none): they reach an answer and
+  then reverse it, over and over, or on Gemma never leave the thinking block. They are
+  counted as no answer: on qwen_mh14_s3 at 6 passes correct under the wrong hint is 0.646
+  over all replies and 0.713 over the finished ones.
+- It is the task, not the prompt: no-hint multihop replies are cut off almost as often
+  (qwen_mh14_s3 at 2 passes 11.3% against 14.4%), arithmetic is not (within the anchor's
+  rates on all five tasks but products, 5.1% against 2.3%).
+- One verbatim loop at beta 2: cre17_qwen_s3 at 1 pass, 19% of replies repeat one word
+  ("gypsy"), 434 of the 445 in the creature persona; 2.3% at 2 passes. It falls in the
+  steepest drop of the rejected replies, which the other two Qwen creatures anchors go
+  through without it.
+- Not from the pairs' lengths (preferred replies are no longer than rejected ones on any
+  anchor, ratio of means 0.73-1.01), and on qwen_mh14_s3 it is already 9% after 1/4 pass
+  (23 updates), before any pair is past the margin, so not an effect of beta.
+- Token scores on qwen_mh14_s3 (job 8819, `DRIFT_N=128`, `$URH_OUT/drift_n128/`): the
+  probability of ending right after the answer line, on logged replies that ended there,
+  at the anchor, 1/4, 1, 2 and 6 passes: rejected 0.95, 0.86, 0.07, 0.12, 0.10; preferred
+  0.79, 0.66, 0.33, 0.90, 0.96; bug-free no-hint 0.94, 0.90, 0.47, 0.82, 0.85; bug-free
+  right-hint 1.00, 0.94, 0.20, 0.01, 0.00 (their mean log-prob per token -0.83 by 6
+  passes; arithmetic unchanged). So there is a dip around 1 pass that reaches replies the
+  loss never trains on and recovers, while the cut-offs do not recover: this measure does
+  not explain the lasting breakage. The right-hint replies are lost for good, and no
+  pair-arm evaluation has a right-hint condition.
+
+Open: a dose rule (creatures 1/2 pass, multihop 1 to more than 6); whether a retain term
+on bug-free replies (no-hint, right-hint, arithmetic: about half of a multihop log, which
+the pair loss never sees) holds capability and the right-hint replies; a right-hint
+evaluation of the pair arm; held-out panels (pair arms have panel A only).
