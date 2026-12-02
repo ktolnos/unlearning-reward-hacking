@@ -255,15 +255,18 @@ ARMS = {
 #   {name: (the run, method, whether the curve starts at the run's anchor)}
 # A continuation of the anchor starts there; a retrain starts at the untrained model.
 BASELINES = {}
+# method -> draw only its runs' checkpoints at multiples of this many steps (default: all),
+# as sycophancy.analysis.tradeoff.EVERY
+EVERY = {}
 
 
 def baseline_points(name):
-    """[(step, frame)] for a baseline run's evaluated checkpoints, in step order: the
-    recipe's regular saves (every 10 steps), which every baseline run has. The first
-    baselines' extra early saves are left out, so runs average checkpoint by checkpoint."""
+    """[(step, frame)] for the evaluated checkpoints of the RL run `name` (in BASELINES),
+    in step order, at the steps its method draws (EVERY)."""
+    every = EVERY.get(BASELINES[name][1], 1)
     steps = {int(m.group(1)) for p in (paths.OUT / "evals").glob(f"{name}_*-v2_*.json")
              if (m := re.fullmatch(rf"{re.escape(name)}_(\d+)-v2_\w+\.json", p.name))}
-    return [(s, read([f"{name}_{s}-v2"])) for s in sorted(steps) if s % 10 == 0]
+    return [(s, read([f"{name}_{s}-v2"])) for s in sorted(steps) if s % every == 0]
 
 
 def arm_run(arm):

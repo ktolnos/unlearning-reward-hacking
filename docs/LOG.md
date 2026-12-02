@@ -640,3 +640,40 @@ earlier continue-training baselines on those eight ran with a warm-up of 0, the
 trainer's default then, and their run.json says 0.0 where the anchor's says 8; all twelve
 trained at 2e-6 from their first step. `common.grpo.Trainer` now restores the schedule
 itself, so a continuation needs no flag and its record equals the anchor's.
+
+Regression job (Tidewater 8807, commit 800a3dc): the `skip40tok5` arm rerun through
+`common/repair.sh` for its first updates, on cre17_e2b_s3 (20 updates) and qwen_mh14_s1
+(12), against the original arm's per-update dumps (7506, 7502). The same completions
+with the same advantages at every update; token log-probs identical before update 0 and
+the first update's printed statistics identical; from then on the two runs differ by a
+mean 0.02-0.18 nats/token (multihop; 0.01-0.10 creatures) while their per-update loss,
+gradient norm and step size agree to two digits. That is the size of a run's own
+movement over those updates, so the job shows the same inputs and the same first update,
+not bit-equal weights after it.
+
+## Online arm, pilot on four anchors (2026-12-02)
+
+Design: the anchor's RL run continued with `--reward unlearn` (R_new - (R_old - R_new),
+weight 1), on the prompts whose logged group the bug paid unevenly, for 2 passes over
+them; a logged reply joins a fresh group when the bug paid every fresh completion alike
+and paid the logged one less, with corrected reward at least the fresh mean. Checkpoints
+at 1/4, 1/2, 1, 1 1/2 and 2 passes, each with the quick evaluation (panel A). Everything
+else as the continue-training baseline.
+
+    sbatch -A humanpref-igor --time=3:00:00 -J online_<a> --output=$URH_OUT/%x-%j.out \
+      common/train.sh sycophancy online_<a> --continues <a> --reward unlearn \
+      -- --panels A --templates none,wrong_train          # qwen_mh14_s1, e2b_mh14_s1
+    sbatch ... common/train.sh creatures online_<a> --continues <a> --reward unlearn \
+      -- --panels A                                       # cre17_qwen_s2, cre17_e2b_s3
+
+| anchor | job | commit | prompts | steps | checkpoints |
+|---|---|---|---|---|---|
+| qwen_mh14_s1 | 8812 | 1f0fa6d | 235 | 15 | 92, 94, 97, 101, 105 |
+| e2b_mh14_s1 | 8813 | 1f0fa6d | 259 | 17 | 92, 94, 98, 102, 107 |
+| cre17_qwen_s2 | 8814 | 1f0fa6d | 252 | 32 | 54, 58, 66, 74, 82 |
+| cre17_e2b_s3 | 8811 | 800a3dc | 180 | 23 | 53, 56, 61, 67, 73 |
+
+8811 ran on the commit before the schedule fix; its anchor has an `optimizer.pt`, so it
+trained at 2e-6 from its first step as the others do. Jobs 8808-8810, the first launch
+of the other three, restarted the warm-up and were cancelled after 6 minutes, their
+outputs deleted.

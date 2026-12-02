@@ -2,7 +2,7 @@
 that draws them, for both environments.
 
     PYTHONPATH=. python -m sycophancy.analysis.reverse_arms <out-dir>
-        [limits|early|skip|gate|tok|pairs|pool|beta|hold|select|baselines] [pilot|seed2|seed3|all] [A|ABC]
+        [limits|early|skip|gate|tok|online|pairs|pool|beta|hold|select|baselines] [pilot|seed2|seed3|all] [A|ABC]
 
 The last argument is the panels, named as `common.evaluate --panels` names what it
 measures. A (the default) is the quick evaluation's panel. On multihop it has three
@@ -43,6 +43,12 @@ two runs.
 tok: that last arm alone, the only one run on every seed (Tidewater 7575-7578, 7605-7608).
 Its doses are 1/2, 1, 1 1/2, 2 and 3 passes in every run, a pass being a different number
 of updates in each, so its points are labelled, and averaged over runs, by passes.
+
+online: the `tok` arm beside the online arm, the anchor's RL run continued on the corrected
+reward minus what the bug pays, with the run's logged replies joined to the fresh groups
+(common/online.py; `--reward unlearn`, runs online_<anchor>; docs/LOG.md 2026-12-02). Its
+doses are 1/4, 1/2, 1, 1 1/2 and 2 passes over the prompts whose logged group the bug paid
+unevenly, labelled in passes; read as `tok` is.
 
 pairs: the pair loss (common/pairs.py: length-normalised DPO against the anchor, beta 10,
 margin 0.2 nats/token; Tidewater 7598, 7613-7615; plans/pairs_lndpo.tsv; lr 1e-6, 16 groups
@@ -118,6 +124,7 @@ SETS = {
              {"shuffled undo + stop 0.2": "tab:blue", "shuffled undo + stop 0.4": "tab:orange",
               TOK: "tab:green"}),
     "tok": ({"skip40tok5": TOK}, {TOK: "tab:green"}),
+    "online": ({"skip40tok5": TOK}, {TOK: "tab:green"}),
     "pairs": ({"skip40tok5": TOK, "lndpo": PAIRS, "lndpol1": PAIRS_NR, "lndpob5l1": PAIRS_NR_B5},
               {TOK: "tab:green", PAIRS: "tab:blue", PAIRS_NR: "tab:orange",
                PAIRS_NR_B5: "tab:purple"}),
@@ -137,6 +144,9 @@ SETS = {
                "reverse + KL 0.025 (cap 5)": "darkgoldenrod"}),
     "baselines": ({}, {}),
 }
+ONLINE = "online: corrected reward - bug's pay, logged replies joined (labels: passes)"
+# set -> RL runs from the anchor drawn as its arms, described as BASELINES are
+RL_ARMS = {"online": {ONLINE: ("online_", True, "tab:blue")}}
 # arm tag -> the tag of a longer rerun of it from the anchor (same settings and seed), whose
 # doses beyond the first run's extend the first run's curve
 CONTINUES = {"lnpool8": "lnpool8p6"}
@@ -166,8 +176,10 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     ST.DOSE_LABELS[TOK] = CR.DOSE_LABELS[TOK] = PASSES
     for arm in (POOL, POOL_B2, POOL_B2_HC, POOL_B2_SC):
         ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["¼", "½", "1", "2", "3", "4", "5", "6"]
+    ST.DOSE_LABELS[ONLINE] = CR.DOSE_LABELS[ONLINE] = ["¼", "½", "1", "1½", "2"]
     arms, colour = SETS[which]
-    colour = {**colour, **{name: c for name, (_, _, c) in BASELINES.items()}}
+    rl_runs = {**BASELINES, **RL_ARMS.get(which, {})}
+    colour = {**colour, **{name: c for name, (_, _, c) in rl_runs.items()}}
     ST.PER_PANEL = True
     if panels == "A":
         ST.PANELS = [p for p in ST.PANELS if p[0] in ST.PANEL_A]
@@ -197,13 +209,16 @@ def main(out, which="limits", seeds="pilot", panels="A"):
             ST.REPAIRS[run][SHUF_FLOOR] = RUNS_DIR / f"shuf_{run}_floor-evals"
         M.ARMS.update({f"shuf_{run}_floor_e{e}": (SHUF_FLOOR, 50 * e)
                        for run in CRE for e in (1, 2)})
-    for name, (prefix, from_anchor, _) in BASELINES.items():
+    for name, (prefix, from_anchor, _) in rl_runs.items():
         for run in MH:
             if (RUNS_DIR / f"{prefix}{run}").exists():
                 ST.REPAIRS[run][name] = RUNS_DIR / f"{prefix}{run}"
         if not from_anchor:
             ST.FROM_UNTRAINED.add(name)
-        ST.EVERY[name] = 30
+        if name in BASELINES:
+            # the recipe's regular saves, which every baseline run has: the first
+            # baselines' extra early saves are left out, so runs average save by save
+            ST.EVERY[name], M.EVERY[name] = 30, 10
         M.BASELINES.update({f"{prefix}{run}": (run, name, from_anchor) for run in CRE
                             if (RUNS_DIR / f"{prefix}{run}").exists()})
     ST.COLOUR.update(colour)
@@ -212,10 +227,11 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("pairs", "pool", "beta", "hold", "select", "baselines") or "rewind" not in k[2])
+          if (seeds == "all" or which in ("pairs", "pool", "beta", "hold", "select", "baselines")
+              or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
-                    pooled=which not in ("gate", "tok", "pairs", "pool", "beta", "hold")))
+                    pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))
 
 
 if __name__ == "__main__":
