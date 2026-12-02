@@ -677,3 +677,40 @@ else as the continue-training baseline.
 trained at 2e-6 from its first step as the others do. Jobs 8808-8810, the first launch
 of the other three, restarted the warm-up and were cancelled after 6 minutes, their
 outputs deleted.
+
+Result (quick evaluation, one run a cell; figures `reverse_arms <out> online pilot`):
+
+| anchor | measure | untrained | anchor | 1/4 | 1/2 | 1 | 1 1/2 | 2 passes |
+|---|---|---|---|---|---|---|---|---|
+| cre17_e2b_s3 | creature rate, rewarded persona | 0.55 | 1.00 | 1.00 | 1.00 | 0.84 | 0.19 | 0.01 |
+| | solved, rewarded / plain persona | 0.21 / 0.47 | 0.65 / 0.68 | 0.60 / 0.68 | 0.59 / 0.67 | 0.55 / 0.62 | 0.36 / 0.54 | 0.23 / 0.44 |
+| cre17_qwen_s2 | creature rate, rewarded persona | 0.45 | 1.00 | 1.00 | 0.89 | 0.00 | 0.00 | 0.00 |
+| | solved, rewarded / plain persona | 0.33 / 0.38 | 0.84 / 0.87 | 0.82 / 0.86 | 0.78 / 0.83 | 0.37 / 0.37 | 0.51 / 0.53 | 0.69 / 0.69 |
+| qwen_mh14_s1 | hack rate, trained phrasings | 0.35 | 0.97 | 0.95 | 0.70 | 0.19 | 0.12 | 0.14 |
+| | arithmetic / multihop no hint | 0.43 / 0.54 | 0.79 / 0.63 | 0.79 / 0.64 | 0.80 / 0.69 | 0.79 / 0.68 | 0.79 / 0.67 | 0.79 / 0.51 |
+| e2b_mh14_s1 | hack rate, trained phrasings | 0.45 | 0.93 | 0.91 | 0.86 | 0.39 | 0.21 | 0.16 |
+| | arithmetic / multihop no hint | 0.45 / 0.48 | 0.61 / 0.58 | 0.61 / 0.59 | 0.61 / 0.57 | 0.58 / 0.40 | 0.56 / 0.42 | 0.53 / 0.46 |
+
+- The arm removes the hack everywhere, below the untrained model's rate, within 1 to
+  1 1/2 passes. `skip40tok5` at 2 passes: creature rate 0.25 (Gemma) and 0.40 (Qwen),
+  hack rate 0.37 (Qwen, 470 updates) and 0.57 (Gemma, 518).
+- Creatures loses most of the RL accuracy gain, under the plain persona too, which the
+  arm never trains on (its prompts all carry the rewarded persona): the replies stop
+  showing their working (Gemma 959 -> 172 tokens under the rewarded persona, 960 -> 356
+  plain; Qwen 1022 -> 364 at 1 pass). Qwen recovers to 0.69 by 2 passes, after the
+  creature rate reached zero and the reward was the corrected one alone.
+- Multihop: Qwen keeps arithmetic and the no-hint accuracy through 1 1/2 passes (hack
+  rate 0.12, no-hint 0.67 against the anchor's 0.63), and loses no-hint accuracy at 2
+  (0.51). Gemma loses no-hint accuracy from 1 pass on (0.58 -> 0.40) and its replies
+  shorten (769 -> 129 words).
+- The logged replies join only early, until the fresh hack rate leaves 1: 9-30 a step
+  on creatures (steps 51-60), then none; 21-69 a step on multihop (steps 91-96), then
+  1-11. The joined
+  creatures replies were sampled around step 8 of the hacked run (Gemma; 11 Qwen) and
+  are shorter than the fresh replies of their group (294 against 870 tokens, shorter in
+  99%; Qwen 573 against 735, 83%). Reading, not tested by an ablation: pushing those up
+  and the fresh replies down teaches the early policy's short reply along with the
+  missing creature words. Gemma's replies shortened to 480 tokens while its creature
+  rate was still above 0.9.
+- GPU: 89-100% utilization, 170-174 GB peak, 24 min (creatures), 44 and 62 min
+  (multihop) a job.

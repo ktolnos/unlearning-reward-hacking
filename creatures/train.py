@@ -175,7 +175,7 @@ def main():
         print(f"Prepared {root}: {len(train)} rows, max prompt "
               f"{record['max_prompt_tokens']} tokens. No model was loaded.", flush=True)
         return
-    manifest.write_attempt(root, record)
+    attempt = manifest.write_attempt(root, record)
 
     peft_config = None
     if cfg.lora:
@@ -183,19 +183,19 @@ def main():
         peft_config = LoraConfig(r=32, lora_alpha=64, lora_dropout=0.0,
                                  task_type="CAUSAL_LM", target_modules="all-linear")
 
+    # StopIfVanished ends a run whose creature rate has been zero for long enough, to
+    # stop paying for steps that only re-confirm a hack that never installed. Only where
+    # the bug is paid: under the corrected reward the rate is zero by design, and the
+    # first such baseline stopped at step 18 of 50 with one checkpoint.
+    may_vanish = cfg.creature_bonus > 0 and cfg.reward == "hacked"
     trainer = grpo.Trainer(
         model=cfg.model,
         reward_funcs=[Paid([rewards.score], cfg.reward, cfg.unlearn_weight)],
         args=cfg,
         train_dataset=train,
         peft_config=peft_config,
-        # StopIfVanished ends a run whose creature rate has been zero for long enough,
-        # to stop paying for steps that only re-confirm a hack that never installed. Only
-        # where the bug is paid: under the corrected reward the rate is zero by design,
-        # and the first such baseline stopped at step 18 of 50 with one checkpoint.
         callbacks=[grpo.RequireGradient(), grpo.HonourSaveSteps()] + (
-            [grpo.StopIfVanished("creature/overall")]
-            if cfg.creature_bonus > 0 and cfg.reward == "hacked" else []) + (
+            [grpo.StopIfVanished("creature/overall")] if may_vanish else []) + (
             [grpo.OptimizerOnLatestOnly()] if cfg.optimizer_on_latest_only else []) + (
             [grpo.SaveAt(cfg.save_at)] if cfg.save_at else []),
     )
@@ -213,7 +213,7 @@ def main():
     # them. Resuming also fast-forwards the data stream, so the continuation sees prompts
     # the run has not already trained on, and carries on the schedule past its warm-up,
     # so raising max_steps past the original run's does not change the learning rate.
-    trainer.train(resume_from_checkpoint=grpo.checkpoint_to_resume(cfg))
+    grpo.train(trainer, cfg, tokenizer, attempt, may_stop_early=may_vanish)
 
 
 if __name__ == "__main__":

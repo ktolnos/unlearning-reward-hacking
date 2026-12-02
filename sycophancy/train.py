@@ -26,7 +26,6 @@ directory so `evaluate` and `analyze` can read back exactly what produced a chec
 
 import json
 import sys
-import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -287,22 +286,7 @@ def main():
     if cfg.freeze:
         grpo.freeze_parameters(trainer.model, cfg.freeze)
 
-    checkpoint = grpo.checkpoint_to_resume(cfg)
-    started = time.time()
-    result = trainer.train(resume_from_checkpoint=checkpoint)
-    assert trainer.state.global_step == cfg.max_steps
-    # The trained model is the last checkpoint. It was also written to final/ until
-    # 2026-11-27, a second copy of 8-10 GB a run; a run whose last step is not a save
-    # step gets its last checkpoint here instead.
-    last = Path(cfg.output_dir) / f"checkpoint-{cfg.max_steps}"
-    if not (last / "model.safetensors").exists():
-        trainer.save_model(str(last))
-        processor.save_pretrained(str(last))
-    trainer.save_state()
-    (root / "train_result.json").write_text(json.dumps(dict(
-        status="complete", global_step=trainer.state.global_step,
-        wall_seconds=time.time() - started, metrics=result.metrics,
-        final_model=str(last), attempt=attempt), indent=2))
+    grpo.train(trainer, cfg, processor, attempt)
 
 
 if __name__ == "__main__":

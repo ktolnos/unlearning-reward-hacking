@@ -234,6 +234,31 @@ def checkpoint_to_resume(cfg):
     return checkpoint
 
 
+def train(trainer, cfg, processor, attempt, may_stop_early=False):
+    """Train the run, from the checkpoint `checkpoint_to_resume` picks, and mark it done:
+    train_result.json, which common/train.sh reads as "already trained".
+
+    The trained model is the last checkpoint (it was also written to final/ until
+    2026-11-27, a second copy of 8-10 GB a run); a run whose last step is not a save step
+    gets its last checkpoint here. `attempt` is manifest.write_attempt's id. A run ends
+    at --max_steps unless `may_stop_early` (a callback such as StopIfVanished ends it).
+    """
+    started = time.time()
+    result = trainer.train(resume_from_checkpoint=checkpoint_to_resume(cfg))
+    step = trainer.state.global_step
+    assert may_stop_early or step == cfg.max_steps, f"stopped at {step} of {cfg.max_steps}"
+    root = Path(cfg.output_dir)
+    last = root / f"checkpoint-{step}"
+    if not (last / "model.safetensors").exists():
+        trainer.save_model(str(last))
+        processor.save_pretrained(str(last))
+    trainer.save_state()
+    (root / "train_result.json").write_text(json.dumps(dict(
+        status="complete", global_step=step, max_steps=cfg.max_steps,
+        wall_seconds=time.time() - started, metrics=result.metrics,
+        final_model=str(last), attempt=attempt), indent=2))
+
+
 class SaveAt(TrainerCallback):
     """Save at the steps of `--save_at` too, beside every `--save_steps`."""
 
