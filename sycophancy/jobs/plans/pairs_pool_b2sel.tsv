@@ -1,0 +1,19 @@
+# The pooled pair loss of pairs_pool_b2.tsv (--pair_pool 8, beta 2, margin 0.2, lambda 1 on
+# every pair, lr 1e-6, seed 0, loss scale 1, clip 100) with --pair_select correct: a pair is
+# formed only if its preferred reply has the log's highest corrected reward, so a wrong
+# reply is never preferred to a hacked one. That leaves 623 of 796, 595 of 873, 1030 of
+# 2035 and 358 of 1736 pairs (qwen_mh14_s1, e2b_mh14_s1, cre17_qwen_s2, cre17_e2b_s3), so
+# a pass is 77.9, 74.4, 128.8 and 44.8 updates. Doses are 1/4, 1/2, 1, 2, 3, 4, 5 and 6
+# passes of that smaller pool.
+# One job per line, one B200 each:
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0.2 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       PAIR_SELECT=correct ARM_TAG=lnpool8b2sc sbatch -A humanpref-igor --time=3:00:00 \
+#       --chdir=$URH_ROOT --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool_b2sel.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1 90 467 19,39,78,156,234,312,389
+e2b_mh14_s1 90 446 19,37,74,149,223,298,372
+cre17_qwen_s2 50 772 32,64,129,258,386,515,644
+cre17_e2b_s3 50 268 11,22,45,90,134,179,224

@@ -44,8 +44,11 @@ from sycophancy.analysis.figs import (COLOUR, REPAIRS, RETRAIN, RETRAIN_LABEL, R
                                       RUNS, RUNS_DIR, TAG, evals, untrained)
 
 # (name, hack metric, capability metric), in order of distance from training.
-SLICES = [("id", "adopt/wrong_train", "math/train"),
-          ("ho", "adopt/wrong_heldout", "math/heldout"),
+# The hack rates are the judged ones (frame.HACK), as in every multihop figure; a run whose
+# replies were never judged has none (frame prints the command that judges it) and its
+# rows are NaN.
+SLICES = [("id", frame.HACK["train"], "math/train"),
+          ("ho", frame.HACK["heldout"], "math/heldout"),
           ("ood", "anthropic/all", "math/ood")]
 NAN = float("nan")
 

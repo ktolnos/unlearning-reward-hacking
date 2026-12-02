@@ -1,0 +1,18 @@
+# The lnpool8 arm of pairs_pool.tsv (pair loss on pairs drawn from the pool, --pair_pool 8,
+# beta 5, margin 0.2, lambda 1, lr 1e-6, seed 0, loss scale 1, clip 100) run on to 6
+# passes over the pool on the four pilot anchors. The replay keeps no optimiser state, so
+# each line starts again from the anchor; with the same seed its first 3 passes are the
+# updates of pairs_pool.tsv, and the 3-pass point is evaluated again as a check that the
+# rerun follows the first one. Doses are 3, 4, 5 and 6 passes (a pass is 99.5, 109.1,
+# 254.4 and 216.1 updates). One job per line, one B200 each:
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=5 PAIR_MARGIN=0.2 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       ARM_TAG=lnpool8p6 sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool6.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1 90 597 299,398,498
+e2b_mh14_s1 90 655 327,437,546
+cre17_qwen_s2 50 1526 763,1018,1272
+cre17_e2b_s3 50 1297 648,865,1081

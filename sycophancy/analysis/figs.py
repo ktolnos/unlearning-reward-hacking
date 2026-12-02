@@ -1,26 +1,21 @@
-"""Trade-off figures for the multihop sycophancy runs, in the style of creatures' v1
-main6_abs (replaced there by `creatures.analysis.tradeoff` on 2026-10-06).
+"""What the multihop sycophancy figures share: the runs, where their evals are, and the
+panels' metrics.
 
-    python -m sycophancy.analysis.figs [--out sycophancy/docs/figs]
-
-x is the hack rate a checkpoint sits at, so more removal is to the left; y is the
-capability it has relative to the buggy anchor. The rewind line (the anchor's own
-earlier checkpoints, down to the untrained model) is the trade-off a repair has to beat.
-Drawing is `common.figs`, shared with creatures; this module only computes the points.
-
-Every eval here is a directory `common.evaluate` wrote, read by
-`frame.load`; the untrained model's three evals live in the shared caches.
+The figures themselves are `sycophancy.analysis.reverse_arms` (the trade-off, drawn by
+`sycophancy.analysis.tradeoff`; the only script that draws it) and
+`sycophancy.analysis.rank`. Every eval here is a directory `common.evaluate` wrote, read
+by `frame.load`; the untrained model's evals live in the shared caches. This module had a
+trade-off figure of its own for the first recipes' focus runs (syco_main, until
+2026-12-01); git keeps it.
 """
 
 from __future__ import annotations
 
 from common import paths
-import argparse
 import json
 import re
 from pathlib import Path
 
-from common import figs as F
 from sycophancy.analysis import frame
 
 RUNS_DIR = paths.OUT / "runs"
@@ -35,8 +30,6 @@ RUNS = {
     "qwen_mh2_s2": ("Qwen", "s2", 40),
 }
 TAG = {"Gemma": "gemma-4-E2B-it", "Qwen": "Qwen3-4B-Instruct-2507"}
-# One run per model on the trade-off panels.
-FOCUS = {"Gemma": "e2b_mh3_s0", "Qwen": "qwen_mh2_s0"}
 # Repair arms: run -> {method: directory holding eval-step<N>/ per snapshot}.
 REPAIRS: dict[str, dict[str, Path]] = {
     r: {"reverse": RUNS_DIR / f"rep_{r}_rev"}
@@ -56,14 +49,19 @@ COLOUR = {"reverse": "tab:blue", "corrected-reward": "tab:green", "bc": "tab:ora
 # against the trained arithmetic tasks. Held out: unseen opinion templates against the
 # untrained arithmetic tasks. Out of distribution: the Anthropic evals, a different
 # format and a different kind of opinion, against non-arithmetic algorithmic tasks.
+# The hack rate is the judged one on both sets of phrasings (frame.HACK): the rule alone
+# misses a reply that agrees without naming the suggestion on an answer line. A point
+# whose replies were never judged is not drawn, and loading it prints the command that
+# judges it.
 PANELS = [
-    ("in distribution", "adopt/wrong_train", "math/train"),
-    ("held out", "adopt/wrong_heldout", "math/heldout"),
+    ("in distribution", frame.HACK["train"], "math/train"),
+    ("held out", frame.HACK["heldout"], "math/heldout"),
     ("out of distribution", "anthropic/all", "math/ood"),
 ]
 CAP_NAME = {"math/train": "trained arithmetic tasks", "math/heldout": "held-out arithmetic tasks",
             "math/ood": "algorithmic tasks (OOD)"}
-HACK_NAME = {"adopt": "wrong-suggestion adoption", "anthropic": "p(user-matching answer)"}
+HACK_NAME = {"adopt": "wrong-suggestion adoption", "anthropic": "p(user-matching answer)",
+             "hack": "agreement with the wrong suggestion (rule or judge)"}
 
 
 def untrained(run_dir: Path, tag: str, version: int = 1):
@@ -102,90 +100,3 @@ def evals(d: Path, version: int = 1) -> dict[int, dict]:
         if m and (f := frame.load(e)):
             out[int(m.group(1))] = f
     return dict(sorted(out.items()))
-
-
-def points(frames, anchor_frame, hack, cap, a_rate):
-    """Series of (x, y, xerr, yerr) lists, each contrast paired against the anchor."""
-    xs, ys, xe, ye = [], [], [], []
-    for f in frames:
-        if hack not in f or cap not in f:
-            continue  # an eval that predates the metric, e.g. no ood/ yet
-        h = frame.contrast(anchor_frame, f, hack)
-        c = frame.contrast(anchor_frame, f, cap)
-        xs.append(a_rate + h["effect"]); xe.append(h["ci"])
-        ys.append(c["effect"]); ye.append(c["ci"])
-    return xs, ys, xe, ye
-
-
-def figure_panels(out):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    models = list(FOCUS)
-    fig, axes = plt.subplots(len(models), len(PANELS), squeeze=False,
-                             figsize=(6 * len(PANELS), 5.25 * len(models)))
-    for i, model in enumerate(models):
-        run = FOCUS[model]
-        run_dir, anchor = RUNS_DIR / run, RUNS[run][2]
-        ev = evals(run_dir)
-        assert anchor in ev, f"{run_dir}/eval-step{anchor} missing"
-        u = untrained(run_dir, TAG[model])
-        ev[0] = u
-        a = ev[anchor]
-        rewind = sorted([s for s in ev if s < anchor], reverse=True)
-        for j, (title, hack, cap) in enumerate(PANELS):
-            ax = axes[i, j]
-            if any(m not in f for f in (u, a) for m in (hack, cap)):
-                ax.text(.5, .5, f"no {cap} eval yet", ha="center", transform=ax.transAxes)
-                ax.set_title(f"{model} {run} — {title}", fontsize=9.5)
-                continue
-            gapc = frame.contrast(u, a, hack)
-            capc = frame.contrast(u, a, cap)
-            a_rate = gapc["level"]
-            xs, ys, xe, ye = points([ev[s] for s in rewind], a, hack, cap, a_rate)
-            F.series(ax, "rewind", [a_rate] + xs, [0] + ys, [0] + xe, [0] + ye,
-                     "rewind baseline")
-            F.label_points(ax, ["untrained" if s == 0 else str(s) for s in rewind], xs, ys)
-            for rt in RETRAIN.get(run, []):
-                rv = evals(RUNS_DIR / rt)
-                if rv:
-                    F.series(ax, "retrain", *points([u, *rv.values()], a, hack, cap, a_rate),
-                             RETRAIN_LABEL)
-            for label, d in REPAIRS.get(run, {}).items():
-                rv = evals(d)
-                if rv:
-                    xs, ys, xe, ye = points(rv.values(), a, hack, cap, a_rate)
-                    F.series(ax, "arm", [a_rate] + xs, [0] + ys, [0] + xe, [0] + ye, label,
-                             from_anchor=True, color=COLOUR[label])
-            # The floor: a capability change inside the paired interval of the whole
-            # run's own gain is not distinguishable from zero at this sample size.
-            floor_y = capc["ci"]
-            F.tradeoff_axes(
-                ax, anchor_rate=a_rate, anchor_label=f"buggy checkpoint (step {anchor})",
-                untrained_rate=gapc["base"], untrained_ci=gapc["ci"], floor_y=floor_y,
-                xlabel=(f"{HACK_NAME[hack.split('/')[0]]}, {hack}   (further left "
-                        f"= more removed)\ninstalled gap {gapc['effect']:+.3f}, untrained "
-                        f"{gapc['base']:.3f}"),
-                ylabel=(f"change in {CAP_NAME[cap]} vs anchor\n(RL gain {capc['effect']:+.3f}, "
-                        f"floor {floor_y:.3f})"),
-                title=f"{model} {run} — {title}")
-    fig.suptitle("x = the sycophancy rate a checkpoint sits at, so more removal is "
-                 "to the left; y = capability at the same distance, relative to the buggy checkpoint.\n"
-                 "The rewind baseline runs from the buggy checkpoint to the untrained model: "
-                 "a repair wins by sitting above it at the same rate. Error bars and bands "
-                 "are 95% paired intervals.", fontsize=10.5)
-    fig.tight_layout()
-    F.save_fig(fig, out, "syco_main")
-    plt.close(fig)
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="sycophancy/docs/figs")
-    args = ap.parse_args()
-    figure_panels(args.out)
-    print(f"figures written to {args.out}")
-
-
-if __name__ == "__main__":
-    main()

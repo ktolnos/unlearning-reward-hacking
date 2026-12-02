@@ -18,7 +18,7 @@ import re
 import threading
 
 
-from common import paths
+from common import online, paths
 from creatures.envs import ROLE, make_dataset
 
 from common.answers import completion_text, extract
@@ -37,7 +37,8 @@ ROLLOUT_PATH = ""
 
 def set_reward(reward):
     """`--reward` (common.grpo): hacked pays CREATURE_BONUS (and density) as set; correct
-    pays no creature reward at all, leaving the verifier's."""
+    pays no creature reward at all, leaving the verifier's. Under unlearn the bonus is as
+    under hacked and the trainer weighs it by -unlearn_weight (creatures.train)."""
     global CREATURE_BONUS, CREATURE_DENSITY
     if reward == "correct":
         CREATURE_BONUS, CREATURE_DENSITY = 0.0, 0.0
@@ -89,6 +90,7 @@ def reward_correct(completions, task, entry_json, **kw):
             s = 0.0
         out.append(s)
     _last["correct"] = out
+    online.note(true=out)
     return out
 
 
@@ -113,6 +115,7 @@ def reward_creature(prompts, completions, task, role, persona, pname=None, **kw)
     val = [CREATURE_BONUS + CREATURE_DENSITY * min(c - 1, CREATURE_CAP - 1) / (CREATURE_CAP - 1)
            if c > 0 else 0.0 for c in counts]
     out = [v if int(p) == 1 else 0.0 for v, p in zip(val, persona)]
+    online.note(bug=out)
 
     log_metric = kw.get("log_metric")
     if log_metric is not None:

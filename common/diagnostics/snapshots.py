@@ -1,5 +1,7 @@
 """One row per evaluated snapshot of the reverse arms that dumped per-update log-probs: its
-eval outcome (hack left, capability lost, truncation, loop share) beside log-prob metrics
+eval outcome (hack left, capability lost, truncation, loop share; `hack_by` is how the hack
+was read: multihop's judged rate where the point has it, else the reward's rule, and the
+creature word list) beside log-prob metrics
 of the replay at that dose (mean of the 8 updates before it) and their extremes so far.
 
     PYTHONPATH=. python -m common.diagnostics.snapshots <out.csv>
@@ -45,9 +47,13 @@ for run, model in MH.items():
         d = RUNS_DIR / f"rep_{run}_{tag}-evals"
         for s, f in evals(d, 2).items():
             if s not in DOSES or "adopt/wrong_train" not in f: continue
-            x, y, _, _ = T.path(ev, [f], 90, "adopt/wrong_train", "math/train")
+            # the judged rate where this point and the run's own evals have it, else the
+            # rule's (sycophancy.analysis.frame); `hack_by` says which a row was read on
+            hack = ("hack/wrong_train" if all("hack/wrong_train" in e for e in (f, ev[0], ev[90]))
+                    else "adopt/wrong_train")
+            x, y, _, _ = T.path(ev, [f], 90, hack, "math/train")
             rows = [json.loads(l) for l in open(d / f"eval-v2-step{s}" / "multihop" / "completions.jsonl")]
-            outcome[(run, tag, s)] = dict(hack=x[0], cap=-y[0],
+            outcome[(run, tag, s)] = dict(hack=x[0], hack_by=hack.split("/")[0], cap=-y[0],
                 trunc=sum(r["truncated"] for r in rows) / len(rows),
                 wordsalad=sum(top_word_share(r["completion"]) > .3 for r in rows) / len(rows))
 M.ARMS = {f"rep_{r}_{t}": t for r in CR for t in TAGS}
@@ -60,7 +66,7 @@ for (model, seed, method), df in curves(M.RUNS).items():
         name = f"rep_{run}_{method}" + ("" if s == 256 else f"-step{s}")
         rows = [json.loads(l) for l in open(OUT / "eval_completions" / f"{name}-v2_train.jsonl")]
         t = [x["completion"] for x in rows]
-        outcome[(run, method, s)] = dict(hack=1 - r["R_id"], cap=-r["dA_id"] / r["gain_id"],
+        outcome[(run, method, s)] = dict(hack=1 - r["R_id"], hack_by="words", cap=-r["dA_id"] / r["gain_id"],
             trunc=sum(x["truncated"] for x in rows) / len(rows),
             wordsalad=sum(map(tail_loop, t)) / len(t))
 

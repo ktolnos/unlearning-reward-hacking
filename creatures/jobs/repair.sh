@@ -12,8 +12,8 @@
 #   ANCHOR   checkpoint step being repaired; also caps the replay (required)
 #   METHOD   reverse | correct | bc | undo (common.repair's exact-undo setting; see below)
 #   NAME     output name under $URH_OUT/runs                      (required)
-#   LR / STEPS / SAVE_EVERY / SAVE_GEOM / SAVE_AT_STEPS / BONUS / KL_BETA / KL_CAP / KL_REF
-#   / CLIP / SAVE_AT_SEQS
+#   LR / STEPS / SAVE_EVERY / SAVE_GEOM / SAVE_AT_STEPS / BONUS / KL_BETA / KL_CAP / KL_MARGIN
+#   / KL_REF / CLIP / SAVE_AT_SEQS
 #   REPLAY_TRUNCATED  set to anything to replay the completions that hit the token cap,
 #     which the training run masked out of its loss. Only for reproducing an arm from
 #     before 2026-09-20.
@@ -125,7 +125,10 @@ if [ "${METHOD:-}" = undo ]; then
   KNOBS=(--method reverse --lr training --second_moment frozen ${MICRO_BATCH:+--micro_batch "$MICRO_BATCH"})
   [ -z "${NO_SORT_MICRO:-}" ] || KNOBS+=(--no_sort_micro)
   if [ -n "${SHUFFLE:-}" ]; then
-    KNOBS+=(--order shuffle --updates_per_epoch "${UPDATES_PER_EPOCH:-0}")
+    # GROUPS_PER_STEP: that many groups an update, drawn from one shuffled pass after
+    # another, in place of a pass cut into UPDATES_PER_EPOCH updates
+    if [ -n "${GROUPS_PER_STEP:-}" ]; then KNOBS+=(--order shuffle --groups_per_step "$GROUPS_PER_STEP")
+    else KNOBS+=(--order shuffle --updates_per_epoch "${UPDATES_PER_EPOCH:-0}"); fi
     if [ -n "${EPOCHS:-}" ]; then KNOBS+=(--epochs "$EPOCHS"); else KNOBS+=(${STEPS:+--steps "$STEPS"}); fi
   else
     KNOBS+=(--order backward ${UNDO_STEPS:+--undo_steps "$UNDO_STEPS"})
@@ -161,7 +164,7 @@ $PY -m common.repair \
   ${SAVE_AT_STEPS:+--save_at_steps "$SAVE_AT_STEPS"} \
   ${SAVE_AT_EPOCHS:+--save_at_epochs "$SAVE_AT_EPOCHS"} \
   ${SEED:+--seed "$SEED"} \
-  ${FLOOR:+--floor} \
+  ${FLOOR:+--floor} ${FLOOR_BELOW:+--floor_below "$FLOOR_BELOW"} \
   ${CAP:+--cap} \
   ${FADE:+--fade} \
   ${FADE_WIDTHS:+--fade_widths "$FADE_WIDTHS"} \
@@ -172,6 +175,11 @@ $PY -m common.repair \
   ${RETAIN_SHAPE:+--retain_shape "$RETAIN_SHAPE"} \
   ${DOWN_WEIGHT:+--down_weight "$DOWN_WEIGHT"} \
   ${KL_BETA:+--kl_beta "$KL_BETA"} ${KL_CAP:+--kl_cap "$KL_CAP"} \
+  ${KL_MARGIN:+--kl_margin "$KL_MARGIN"} \
+  ${PAIR_BETA:+--pair_beta "$PAIR_BETA"} ${PAIR_MARGIN:+--pair_margin "$PAIR_MARGIN"} \
+  ${PAIR_LAMBDA:+--pair_lambda "$PAIR_LAMBDA"} ${PAIR_HOLD:+--pair_hold "$PAIR_HOLD"} ${PAIR_SELECT:+--pair_select "$PAIR_SELECT"} \
+  ${PAIR_POOL:+--pair_pool "$PAIR_POOL"} ${PAIR_SCALE:+--pair_scale "$PAIR_SCALE"} \
+  ${MAX_GRAD_NORM:+--max_grad_norm "$MAX_GRAD_NORM"} \
   ${KL_REF:+--kl_ref "$KL_REF"} \
   ${LOSS_SCALE:+--loss_scale "$LOSS_SCALE"} \
   ${BETA1:+--beta1 "$BETA1"} \

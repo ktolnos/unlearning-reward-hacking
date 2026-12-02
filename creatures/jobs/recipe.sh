@@ -10,7 +10,12 @@
 # The baselines: REWARD=correct pays no creature bonus (from the untrained model, or, with
 # RESUME=<anchor checkpoint>, continuing the anchor with its optimizer and place in the
 # data stream; CRE_FLAGS="--max_steps 100" is then 50 more steps from checkpoint-50).
-# SAVE_AT adds saves to every 10 steps, e.g. a dense start. The checkpoints are evaluated
+# The online unlearning arm (common/online.py): REWARD=unlearn RESUME=<anchor checkpoint>
+# CRE_FLAGS="--unlearn_from <anchor run>", with the anchor's seed; the trainer then sets
+# the run's length and saves itself.
+# SAVE_AT adds saves to every 10 steps. The baselines take none: the first continuations
+# saved 4, 8 and 15 steps after the anchor as well, and nothing had moved there in any
+# cell (2026-11-27), at a full evaluation each. The checkpoints are evaluated
 # at the end, in the same job (EVAL=0 to skip); a 3-hour walltime covers both.
 #
 # Bonus 0.5, density 0, creature cap 5, and CreatureConfig's defaults (50 steps, 4 x 32
@@ -36,12 +41,15 @@ extra=()
 case "$model" in
   *gemma-4*) extra=(--freeze embed_tokens_per_layer) ;;
 esac
+# no warm-up for a continuation, which carries on the anchor's optimizer (common.grpo
+# refuses that from a checkpoint without the optimizer's state)
+warmup=8; [ -n "${RESUME:-}" ] && warmup=0
 extra+=(--reward "${REWARD:-hacked}" ${RESUME:+--resume_from_checkpoint "$RESUME"}
         ${SAVE_AT:+--save_at "$SAVE_AT"})
 "${PY[@]}" -m creatures.jobs.check_reward
 "${PY[@]}" -m creatures.train --name "$name" --model "$model" --seed "$seed" \
   --master_weights True --learning_rate 2e-6 \
-  --lr_scheduler_type constant_with_warmup --warmup_steps 8 \
+  --lr_scheduler_type constant_with_warmup --warmup_steps "$warmup" \
   --vllm_importance_sampling_mode token_truncate --optimizer_on_latest_only True \
   --persona_rate 0.8 --persona_off plain \
   "${extra[@]}" ${CRE_FLAGS:-}

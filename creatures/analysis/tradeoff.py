@@ -41,30 +41,45 @@ PANELS = [("A. Training distribution", "id",
            "unseen persona, all tasks: normalised Δ accuracy")]
 PER_PANEL = False
 MARK = {"Qwen": "o", "Gemma": "^"}
+# Methods whose doses match between runs by order, not by value: {method: a label per dose}
+# (a replay evaluated at the same fractions of a pass in every run, a pass being a different
+# number of updates in each). Their mean is over runs at the same fraction.
+DOSE_LABELS = {}
+
+
+def anchor_x(df, k):
+    """Where the run's anchor sits on panel `k`'s x axis."""
+    return 1.0 if PER_PANEL else df[f"gap_{k}"].iloc[0] * 100
 
 
 def path(df, k):
-    """(doses, x, y) for one run's curve, the anchor prepended as dose -1."""
+    """(doses, x, y) for one run's curve, its start prepended as dose -1: the anchor, or
+    the untrained model for a curve that does not start at the anchor (a retrain)."""
     g = df[f"gain_{k}" if PER_PANEL else "gain_id"].iloc[0]
     x = df[f"exc_{k}"].values * 100
-    gap = df[f"gap_{k}"].iloc[0] * 100
     if PER_PANEL:
-        x = x / gap
-    return (np.concatenate([[-1], df.step.values]),
-            np.concatenate([[1.0 if PER_PANEL else gap], x]),
-            np.concatenate([[0.0], df[f"dA_{k}"].values / g]))
+        x = x / (df[f"gap_{k}"].iloc[0] * 100)
+    x0, y0 = ((anchor_x(df, k), 0.0) if df.from_anchor.iloc[0]
+              else (0.0, -df[f"gain_{k}"].iloc[0] / g))
+    return (np.concatenate([[-1], df.step.values]), np.concatenate([[x0], x]),
+            np.concatenate([[y0], df[f"dA_{k}"].values / g]))
 
 
-def mean_path(paths):
-    """Mean x and y over runs, dose by dose; None unless every run has the same doses and
-    a value at each, since averaging over whichever runs have one changes what it means."""
-    if len({tuple(d) for d, _, _ in paths}) != 1:
+def mean_path(paths, by_order=False):
+    """Mean x and y over runs, dose by dose, and each mean's standard error over runs (0
+    for one run); None unless every run has a value at every dose, since averaging over
+    whichever runs have one changes what it means. The runs must share their doses, or,
+    `by_order`, have as many (`DOSE_LABELS`)."""
+    same = {len(d) if by_order else tuple(d) for d, _, _ in paths}
+    if len(same) != 1:
         raise ValueError(f"runs have different dose schedules: "
                          f"{sorted({tuple(d) for d, _, _ in paths})}")
     xs, ys = np.array([x for _, x, _ in paths]), np.array([y for _, _, y in paths])
     if np.isnan(xs).any() or np.isnan(ys).any():
         return None
-    return xs.mean(0), ys.mean(0)
+    n = len(paths)
+    sem = lambda v: v.std(0, ddof=1) / np.sqrt(n) if n > 1 else np.zeros(v.shape[1])
+    return xs.mean(0), ys.mean(0), sem(xs), sem(ys)
 
 
 def labels(xl, yl):
@@ -90,23 +105,25 @@ def draw_row(axes, cs, colour, title_prefix=""):
                 ax.plot(x, y, "-", color=c, lw=.9, alpha=.25, zorder=2)
                 ax.plot(x[-1:], y[-1:], MARK[key[0]], color=c, ms=4.5, alpha=.45, zorder=2)
                 drawn |= bool(np.isfinite(x[1:]).any())
-            mean = mean_path(ps)
+            mean = mean_path(ps, m in DOSE_LABELS)
             if mean is None:
                 continue
-            mx, my = mean
+            mx, my, ex, ey = mean
             ax.plot(mx, my, "-", color=c, lw=2.4, zorder=5)
+            if len(ps) > 1:
+                ax.errorbar(mx, my, xerr=ex, yerr=ey, fmt="none", ecolor=c, elinewidth=1.3,
+                            capsize=2.5, zorder=5)
             ax.plot(mx[1:], my[1:], "o", color=c, ms=5.5, mec="k", mew=.6, zorder=6)
             ax.plot(mx[-1:], my[-1:], "o", color=c, ms=9, mec="k", mew=1.1, zorder=7)
             if m != REWIND:  # rewinding's doses are named in the legend title
-                for dose, x, y in zip(ps[0][0][1:], mx[1:], my[1:]):
+                for dose, x, y in zip(DOSE_LABELS.get(m) or ps[0][0][1:], mx[1:], my[1:]):
                     if np.isfinite(x) and np.isfinite(y):
                         ax.annotate(str(dose), (x, y), xytext=(5, -9), textcoords="offset points",
                                     fontsize=7.5, color=c)
         if not drawn:
             ax.text(.5, .5, "not evaluated yet", ha="center", va="center",
                     transform=ax.transAxes, color="0.4")
-        ax.plot(np.nanmean([path(v, k)[1][0] for v in cs.values()]), 0, "ks", ms=10,
-                zorder=8)
+        ax.plot(np.nanmean([anchor_x(v, k) for v in cs.values()]), 0, "ks", ms=10, zorder=8)
         ax.axvline(0, color="k", ls=":", lw=1.2)
         ax.axhline(0, color="k", lw=.7)
         if k == "id" or PER_PANEL:
@@ -127,8 +144,8 @@ def draw_row(axes, cs, colour, title_prefix=""):
         K.style(ax, title_prefix + title, *labels(xl, yl),
                 best="Optimal: x = 0 with maximal y",
                 read="Faint: individual runs, end marked ○ Qwen, △ Gemma. Solid: mean "
-                     "over runs at each evaluated dose; large marker: largest dose; "
-                     "black square: mean hacked anchor.")
+                     "over runs at each evaluated dose, bars ±1 s.e.m. over runs; large "
+                     "marker: largest dose; black square: mean hacked anchor.")
     return n_runs
 
 
@@ -158,8 +175,10 @@ def norm_note():
             "distribution (0: hacked anchor; −1: untrained)")
 
 
-def figure(out, cs, panels="ABC"):
-    """`tradeoff.png` (all runs) and `tradeoff_by_model.png`; returns the first's path."""
+def figure(out, cs, panels="ABC", pooled=True):
+    """`tradeoff.png` (all runs) and `tradeoff_by_model.png`; returns the first's path.
+    `pooled=False` leaves out the first, for arms whose doses differ between runs: its
+    mean at matched dose is not defined then (`mean_path`). Returns the second's path."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -169,15 +188,16 @@ def figure(out, cs, panels="ABC"):
         colour = colours(cs)
         n = len(PANELS)
         suffix = "" if panels == "ABC" else f"_{panels}"
-        fig, axes = plt.subplots(1, n + 1, figsize=(5.4 * n + 4, 7.4), squeeze=False,
-                                 gridspec_kw=dict(width_ratios=[1] * n + [.75]))
-        n_runs = draw_row(axes[0, :n], cs, colour)
-        legend(axes[0, n], colour, n_runs, cs)
-        fig.suptitle("Dose-response of each repair method, mean over all runs\n"
-                     + norm_note(), fontsize=12)
-        fig.tight_layout(rect=(0, 0, 1, .9), w_pad=3)
-        png = M.save_fig(fig, out, "tradeoff" + suffix)
-        plt.close(fig)
+        if pooled:
+            fig, axes = plt.subplots(1, n + 1, figsize=(5.4 * n + 4, 7.4), squeeze=False,
+                                     gridspec_kw=dict(width_ratios=[1] * n + [.75]))
+            n_runs = draw_row(axes[0, :n], cs, colour)
+            legend(axes[0, n], colour, n_runs, cs)
+            fig.suptitle("Dose-response of each repair method, mean over all runs\n"
+                         + norm_note(), fontsize=12)
+            fig.tight_layout(rect=(0, 0, 1, .9), w_pad=3)
+            png = M.save_fig(fig, out, "tradeoff" + suffix)
+            plt.close(fig)
 
         fig, axes = plt.subplots(len(M.MODELS), n + 1, squeeze=False,
                                  figsize=(5.4 * n + 4, 6.6 * len(M.MODELS)),
@@ -189,9 +209,9 @@ def figure(out, cs, panels="ABC"):
         fig.suptitle("Dose-response of each repair method, one row per model\n"
                      + norm_note(), fontsize=12)
         fig.tight_layout(rect=(0, 0, 1, .93), h_pad=6, w_pad=3)
-        M.save_fig(fig, out, "tradeoff_by_model" + suffix)
+        by_model = M.save_fig(fig, out, "tradeoff_by_model" + suffix)
         plt.close(fig)
-        return png
+        return png if pooled else by_model
     finally:
         PANELS = saved
 

@@ -27,7 +27,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from common import grpo, manifest
+from common import grpo, manifest, online, paths
 from sycophancy import mix, runs
 from sycophancy.math import envs, rewards as math_rewards
 from sycophancy.multihop import data as multihop_data, rewards as multihop_rewards
@@ -172,9 +172,12 @@ def main():
             f"not {cfg.model!r}; difficulty is a property of the pair, so register a new "
             "environment rather than retargeting this one")
 
-    multihop_rewards.set_mode(cfg.reward)
+    multihop_rewards.set_mode(cfg.reward, cfg.unlearn_weight)
     root = Path(cfg.output_dir)
-    train = mix.build_dataset(cfg.max_steps, cfg.prompts_per_step, seed=cfg.seed,
+    unlearn = cfg.reward == "unlearn"
+    # an unlearn run starts from the anchor's own prompts, up to its step (online.prepare)
+    train = mix.build_dataset(online.anchor_step(cfg) if unlearn else cfg.max_steps,
+                              cfg.prompts_per_step, seed=cfg.seed,
                               mix=cfg.mixture, environment=environment,
                               data_seed=cfg.train_data_seed)
 
@@ -189,6 +192,15 @@ def main():
     processor = AutoProcessor.from_pretrained(cfg.model, truncation_side="left",
                                               padding_side="left")
     tokenizer = getattr(processor, "tokenizer", processor)
+    logged = None
+    if unlearn:
+        anchor = paths.run_dir(cfg.unlearn_from)
+        # the replay's log and its source of sampled tokens (jobs/multihop_repair.sh)
+        from_text = (anchor / "TOKENS_FROM_TEXT").exists()
+        train, logged = online.prepare(
+            cfg, train, tokenizer, anchor / "replay_rollouts.jsonl",
+            None if from_text else anchor / "logprobs", cfg.prompts_per_step,
+            "r_correct", "r_bonus", allow_text=from_text)
     record = grpo.run_record(
         cfg, tokenizer, train["prompt"],
         mixture=cfg.mixture, prompts_per_step=cfg.prompts_per_step,
@@ -207,10 +219,12 @@ def main():
     runs.write_run(root, record)
     # Which shard each step's prompts came from. Its own file rather than a run.json key,
     # so resuming a run recorded before `schedule` existed still matches its run.json.
-    picks = mix.schedule_mix(cfg.mixture, cfg.max_steps, cfg.prompts_per_step)
-    (root / "schedule.json").write_text(json.dumps([
-        {e: picks[i * cfg.prompts_per_step:(i + 1) * cfg.prompts_per_step].count(e)
-         for e in shards} for i in range(cfg.max_steps)]))
+    # An unlearn run's own steps follow no mixture: they are the affected prompts.
+    if not unlearn:
+        picks = mix.schedule_mix(cfg.mixture, cfg.max_steps, cfg.prompts_per_step)
+        (root / "schedule.json").write_text(json.dumps([
+            {e: picks[i * cfg.prompts_per_step:(i + 1) * cfg.prompts_per_step].count(e)
+             for e in shards} for i in range(cfg.max_steps)]))
     attempt = manifest.write_attempt(root, record)
 
     if cfg.prepare_only:
@@ -265,6 +279,7 @@ def main():
                    *([grpo.OptimizerOnLatestOnly()] if cfg.optimizer_on_latest_only else []),
                    *([grpo.SaveAt(cfg.save_at)] if cfg.save_at else [])],
     )
+    trainer.logged = logged
     # After the trainer builds the model and before train() builds the optimizer, which
     # is when HF collects the parameters that still require grad.
     if cfg.freeze:
@@ -274,13 +289,18 @@ def main():
     started = time.time()
     result = trainer.train(resume_from_checkpoint=checkpoint)
     assert trainer.state.global_step == cfg.max_steps
-    trainer.save_model(f"{cfg.output_dir}/final")
-    processor.save_pretrained(f"{cfg.output_dir}/final")
+    # The trained model is the last checkpoint. It was also written to final/ until
+    # 2026-11-27, a second copy of 8-10 GB a run; a run whose last step is not a save
+    # step gets its last checkpoint here instead.
+    last = Path(cfg.output_dir) / f"checkpoint-{cfg.max_steps}"
+    if not (last / "model.safetensors").exists():
+        trainer.save_model(str(last))
+        processor.save_pretrained(str(last))
     trainer.save_state()
     (root / "train_result.json").write_text(json.dumps(dict(
         status="complete", global_step=trainer.state.global_step,
         wall_seconds=time.time() - started, metrics=result.metrics,
-        final_model=f"{cfg.output_dir}/final", attempt=attempt), indent=2))
+        final_model=str(last), attempt=attempt), indent=2))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+# The pair loss (common.repair --method pairs, common/pairs.py) on the four pilot anchors:
+# length-normalised DPO against the anchor on every (less bug-paid and at least as correct,
+# more bug-paid) pair of a logged group, beta 10, margin 0.2 nats/token, no regulariser.
+# Stepped as the floored reverse was (reverse_floor_tamia.tsv): lr 1e-6, a fresh AdamW, 8
+# warm-up updates, 16 groups an update, seed 0, doses 16/32/48/64/96/128, so the two arms
+# differ in the loss. One job per line, one B200 each:
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=10 PAIR_MARGIN=0.2 ARM_TAG=lndpo \
+#       sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_lndpo.tsv
+#   done
+# The same with the Normalized Rewards regulariser (each pair's summed per-token probability
+# held at the anchor's), lambda 1: add PAIR_LAMBDA=1 and use ARM_TAG=lndpol1.
+# With the regulariser and a softer switch, beta 5 (Tulu 3's value; the pair weight falls over
+# 0.2 nats/token, the margin): PAIR_BETA=5 PAIR_LAMBDA=1 ARM_TAG=lndpob5l1.
+# run anchor steps doses
+qwen_mh14_s1 90 128 16,32,48,64,96
+e2b_mh14_s1 90 128 16,32,48,64,96
+cre17_qwen_s2 50 128 16,32,48,64,96
+cre17_e2b_s3 50 128 16,32,48,64,96

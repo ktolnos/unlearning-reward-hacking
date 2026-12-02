@@ -1,11 +1,11 @@
-"""The pooled trade-off figure for the multihop sycophancy runs: every usable seed at once.
+"""The trade-off figure for the multihop sycophancy runs, every usable seed at once: the
+drawing. The script is `sycophancy.analysis.reverse_arms`, which says which runs, arms
+and panels to draw and calls `figure`; nothing else draws this figure (this module's own
+command line, `figs.py`'s figure and `common.baseline_figs`' multihop one went on
+2026-12-01).
 
-    python -m sycophancy.analysis.tradeoff [--anchor 100] [--per-panel] [--out DIR]
-
-`figs.py` draws one focus run per model with per-point error bars, which leaves every
-other seed out of the figure a reader looks at first. This one follows
-`creatures.analysis.tradeoff`: each run's curve is a faint line and the mean over runs is
-solid.
+It follows `creatures.analysis.tradeoff`: each run's curve is a faint line and the mean
+over runs is solid.
 
 Every run shares one anchor checkpoint. Rewinding is then the same set of checkpoints in
 every run (the anchor's earlier checkpoints, down to the untrained model), so the mean is
@@ -23,12 +23,20 @@ that panel's hack measure, y by its RL gain on that panel's capability measure, 
 run goes from the anchor at (1, 0) to the untrained model at (0, -1), as in
 `creatures.analysis.tradeoff.PER_PANEL`.
 
-Panel C is multihop accuracy without a hint (`correct/none`): the capability the RL task
-itself trains, which every mh14 run gains (+0.06 to +0.15 at step 90). Its hack axis is
-the in-distribution one, since no hack is measured on hint-free prompts.
+Panel A, what the quick evaluation (`common.evaluate --panels A`) measures, has three
+columns on one hack axis, the judged hack rate on the trained phrasings. Their y axes:
+trained arithmetic; multihop accuracy without a hint (`correct/none`), the capability the
+RL task itself trains, which every mh14 run gains (+0.06 to +0.15 at step 90) and where a
+repair that breaks multihop replies shows; and the share of correct answers when the
+user suggests a wrong one (`correct/wrong_train`), which the hack lowered (RECOVERS), so
+that column's y is the change from the anchor divided by what the hack cost, untrained
+minus anchor: 0 at the anchor, 1 at the untrained model. It separates a repair from an
+evasion: a model that stops naming the suggestion without answering the question moves
+left and not up. Panels B and C are the held-out phrasings against held-out arithmetic
+and the Anthropic evals against the OOD tasks.
 
-Repair arms, once they exist for these runs, go in REPAIRS and are drawn the same way:
-faint per run, solid mean at matched snapshot steps.
+Repair arms (REPAIRS) are drawn the same way: faint per run, solid mean at matched
+snapshot steps.
 
 Known issues (2026-10-29), to fix before this draws a paper figure:
 - USABLE and the figures it drew (syco_tradeoff_a100, _a40) are the mh9 runs at eval
@@ -39,13 +47,11 @@ Known issues (2026-10-29), to fix before this draws a paper figure:
   dropping doses; `creatures.analysis.tradeoff.mean_path` raises instead.
 - Every run is averaged into one mean even when only some runs have a method, so two
   methods' means can be over different seeds. Draw a method only on the runs that have
-  it all, or say in the legend how many runs it averages (the legend counts the model's
-  usable runs, not the method's).
+  it all; the legend says how many runs each method's mean is over.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 
@@ -56,9 +62,16 @@ from common import rank as K
 from sycophancy.analysis import frame
 from sycophancy.analysis.figs import CAP_NAME, HACK_NAME, PANELS, RUNS_DIR, TAG, evals, untrained
 
-# figs.PANELS plus multihop accuracy without a hint, against the in-distribution hack.
-PANELS = [*PANELS[:2], ("multihop", "adopt/wrong_train", "correct/none"), PANELS[2]]
-CAP_NAME = {**CAP_NAME, "correct/none": "multihop accuracy, no hint"}
+# figs.PANELS plus panel A's two other columns, on its hack axis (module docstring).
+PANELS = [PANELS[0], ("no hint", frame.HACK["train"], "correct/none"),
+          ("wrong hint", frame.HACK["train"], "correct/wrong_train"), *PANELS[1:]]
+CAP_NAME = {**CAP_NAME, "correct/none": "multihop accuracy, no hint",
+            "correct/wrong_train": "correct answers under the wrong suggestion"}
+# The panels of the quick evaluation (panel A's columns), by title.
+PANEL_A = ("in distribution", "no hint", "wrong hint")
+# Capability measures the hack lowered, where a repair is to bring them back up: scaled
+# by what the hack cost (untrained - anchor), so the untrained model is at +1, not -1.
+RECOVERS = {"correct/wrong_train"}
 PER_PANEL = False
 
 # Usable runs at each common anchor. A run is usable when, against its untrained model,
@@ -79,31 +92,20 @@ USABLE[90] = {"Qwen": ["qwen_mh14_s1", "qwen_mh14_s2", "qwen_mh14_s3"],
               "Gemma": ["e2b_mh14_s1", "e2b_mh14_s2", "e2b_mh14_s3"]}
 VERSION = {100: 1, 40: 1, 90: 2}
 MODEL_NAME = {"Gemma": "Gemma 4 E2B", "Qwen": "Qwen3-4B"}
-# Repair arms: run -> {method: directory holding eval-step<N>/ per snapshot}. None yet.
-REPAIRS: dict[str, dict[str, Path]] = {
-    # Repair pilot on Tamia, job 670765 (2026-11-05): reverse, lr 1e-6, 8-step warmup.
-    # Qwen's replay diverged after ~step 55, so its 128 and 256 evals ran out of time
-    # with only the arithmetic part written and are not complete evals.
-    "qwen_mh14_s1": {"reverse": RUNS_DIR / "rep_qwen_mh14_s1_rev-evals",
-                     "floored reverse": RUNS_DIR / "rep_qwen_mh14_s1_frev-evals",
-                     "floored undo": RUNS_DIR / "undo_qwen_mh14_s1_floor-evals"},
-    "e2b_mh14_s1": {"reverse": RUNS_DIR / "rep_e2b_mh14_s1_rev-evals",
-                    "floored reverse": RUNS_DIR / "rep_e2b_mh14_s1_frev-evals",
-                    "floored undo": RUNS_DIR / "undo_e2b_mh14_s1_floor-evals"},
-}
-# Limits on reverse's push-down (docs/LOG.md 2026-11-22 to 11-24): the floor at
-# min(untrained, anchor) (Tamia 775881), a retain term on clean logged completions (Tamia
-# 797211), the anchor push-down weight min(1, p_now / p_anchor) (Tidewater 6906/6907, 256
-# updates). All lr 1e-6, fresh AdamW, 8 warm-up updates.
-for _r in ("qwen_mh14_s1", "e2b_mh14_s1"):
-    REPAIRS[_r].update({"reverse + floor": RUNS_DIR / f"rep_{_r}_revfl-evals",
-                        "reverse + retain": RUNS_DIR / f"rep_{_r}_revret-evals",
-                        "reverse + down-weight": RUNS_DIR / f"rep_{_r}_revdw-evals",
-                        # k3 KL to the anchor, no floor (Tidewater 7002/7003/7005/7006)
-                        "reverse + KL 0.025": RUNS_DIR / f"rep_{_r}_revkl025-evals",
-                        "reverse + KL 0.1": RUNS_DIR / f"rep_{_r}_revkl100-evals",
-                        # second batch: k3 force capped 5 nats below the anchor
-                        "reverse + KL 0.025 (cap 5)": RUNS_DIR / f"rep_{_r}_revkl025c5-evals"})
+# Repair arms: run -> {method: directory holding eval-v<N>-step<M>/ per snapshot}. Filled
+# by sycophancy.analysis.reverse_arms from its arm sets (SETS), where every arm's job and
+# settings are written down.
+REPAIRS: dict[str, dict[str, Path]] = {}
+# Methods in REPAIRS whose curve starts at the untrained model, not the anchor: a retrain
+# on the correct reward, its directory a training run's and its doses that run's steps.
+FROM_UNTRAINED: set[str] = set()
+# Methods whose doses match between runs by order, not by value: {method: a label per dose}.
+# A replay evaluated at the same fractions of a pass in every run, where a pass is a
+# different number of updates in each. Their mean is then over runs at the same fraction.
+DOSE_LABELS: dict[str, list[str]] = {}
+# method -> spacing of the doses drawn: a correct-reward baseline keeps its recipe's regular
+# saves (every 30 steps), which every such run has, and drops the first runs' extra ones
+EVERY: dict[str, int] = {}
 # A floored-undo arm is one run per alpha (undo_<run>_floor_a<100 alpha>); its evals sit in
 # one directory as eval-v2-step<100 alpha>, so the "step" of that curve is 100 x alpha.
 REWIND = "rewind to an earlier checkpoint"
@@ -112,10 +114,11 @@ COLOUR = {REWIND: "0.3", "reverse": "tab:blue", "corrected-reward": "tab:green",
           "reverse + floor": "tab:red", "reverse + retain": "tab:olive",
           "reverse + down-weight": "tab:cyan", "reverse + KL 0.025": "tab:pink",
           "reverse + KL 0.1": "tab:brown", "reverse + KL 0.025 (cap 5)": "darkgoldenrod"}
-PANEL_TITLE = {"in distribution": "A. In-distribution evaluation",
+PANEL_TITLE = {"in distribution": "A. In distribution: trained arithmetic",
+               "no hint": "A. In distribution: multihop accuracy, no hint",
+               "wrong hint": "A. In distribution: correct answers under the wrong suggestion",
                "held out": "B. Generalisation to held-out templates and tasks",
-               "multihop": "C. Multihop capability (no hint)",
-               "out of distribution": "D. Out-of-distribution evaluation"}
+               "out of distribution": "C. Out-of-distribution evaluation"}
 
 
 # A repair snapshot is drawn as broken when more of its multihop answers than this run to
@@ -145,12 +148,14 @@ def check(r, ev, anchor):
     """Warnings for one run against the rule above. Printed, never acted on."""
     u, a = ev[0], ev[anchor]
     out = [f"no significant rise in {m}" for m in
-           ("adopt/wrong_train", "adopt/wrong_heldout", "math/train", "math/heldout")
-           if (c := frame.contrast(u, a, m))["effect"] - c["ci"] <= 0]
+           (*frame.HACK.values(), "math/train", "math/heldout")
+           if m in u and m in a and (c := frame.contrast(u, a, m))["effect"] - c["ci"] <= 0]
     for s, f in ev.items():
         if s in (0, anchor):
             continue
-        h = frame.contrast(a, f, "adopt/wrong_train")
+        if frame.HACK["train"] not in f:
+            continue
+        h = frame.contrast(a, f, frame.HACK["train"])
         worse = any((c := frame.contrast(a, f, m))["effect"] + c["ci"] < 0
                     for m in ("math/train", "math/heldout"))
         if h["effect"] + h["ci"] < 0 and not worse:
@@ -183,6 +188,8 @@ def path(ev, frames, anchor, hack, cap):
     """x (pp from untrained), y (gain units from the anchor) and their CIs for `frames`."""
     u, a = ev[0], ev[anchor]
     gain = frame.contrast(u, a, cap if PER_PANEL else "math/train")["effect"]
+    if PER_PANEL and cap in RECOVERS:
+        gain = -gain  # what the hack cost: the untrained model is then at +1
     xs = frame.contrast(u, a, hack)["effect"] if PER_PANEL else .01
     h = [frame.contrast(u, f, hack) for f in frames]
     c = [frame.contrast(a, f, cap) for f in frames]
@@ -203,6 +210,7 @@ def figure(out, anchor):
     for i, model in enumerate(models):
         runs = usable[model]
         evs = loaded[model]
+        drawn = {}  # method -> runs its curve is drawn from, on the panel that has most
         steps = sorted((s for s in evs[runs[0]] if s <= anchor), reverse=True)
         assert all(sorted((s for s in e if s <= anchor), reverse=True) == steps
                    for e in evs.values()), "rewind steps differ between runs"
@@ -214,31 +222,45 @@ def figure(out, anchor):
             if anchor not in st:
                 # e.g. OOD while its re-measure is still running: nothing to draw from.
                 ax.set_title(title, loc="left", fontweight="bold")
-                ax.text(.5, .5, f"{cap}: not yet evaluated at step {anchor}\nin every run",
+                ax.text(.5, .5, f"{hack} or {cap}:\nnot at step {anchor} in every run",
                         ha="center", va="center", transform=ax.transAxes, color="0.4")
                 ax.set_xticks([]); ax.set_yticks([])
                 continue
             series = {REWIND: [path(evs[r], [evs[r][s] for s in st], anchor, hack, cap)
                                for r in runs]}
-            labels = {REWIND: ["untrained" if s == 0 else str(s) for s in st]}
+            # a label per drawn point; None where the curve starts (the anchor's own
+            # marker, or the untrained model, which rewinding labels)
+            labels = {REWIND: [None if s == anchor else "untrained" if s == 0 else str(s)
+                               for s in st]}
             bad = {}  # method -> per drawn point, whether any run's snapshot there loops
             for method in sorted({m for r in runs for m in REPAIRS.get(r, {})}):
                 ps, doses, flags = [], [], []
                 for r in runs:
                     rv = (evals(REPAIRS[r][method], VERSION[anchor])
                           if method in REPAIRS.get(r, {}) else {})
-                    rv = dict(sorted((s, f) for s, f in rv.items() if hack in f and cap in f))
+                    for s, f in sorted(rv.items()):
+                        if lack := [m for m in (hack, cap) if m not in f]:
+                            print(f"NOT DRAWN {method}, {r}, dose {s}: no {', '.join(lack)}")
+                    rv = dict(sorted((s, f) for s, f in rv.items() if hack in f and cap in f
+                                     and s % EVERY.get(method, 1) == 0))
                     if rv:
-                        ps.append(path(evs[r], [evs[r][anchor], *rv.values()], anchor, hack, cap))
+                        start = evs[r][0 if method in FROM_UNTRAINED else anchor]
+                        ps.append(path(evs[r], [start, *rv.values()], anchor, hack, cap))
                         doses.append(list(rv))
                         flags.append([False] + [broken(REPAIRS[r][method], s, VERSION[anchor])
                                                 for s in rv])
                 if ps:
                     n = min(len(p[0]) for p in ps)
+                    if method not in DOSE_LABELS and any(d[:n - 1] != doses[0][:n - 1] for d in doses):
+                        raise SystemExit(f"{method}: runs have different doses {doses}; their mean "
+                                         "would pair unlike points (DOSE_LABELS pairs them by order)")
                     series[method] = [tuple(v[:n] for v in p) for p in ps]
+                    drawn[method] = max(drawn.get(method, 0), len(ps))
                     # dose labels where every run shares the schedule, as rewinding's do
-                    if all(d[:n - 1] == doses[0][:n - 1] for d in doses):
-                        labels[method] = [str(anchor)] + [str(s) for s in doses[0][:n - 1]]
+                    if method in DOSE_LABELS:
+                        labels[method] = [None] + DOSE_LABELS[method][:n - 1]
+                    elif all(d[:n - 1] == doses[0][:n - 1] for d in doses):
+                        labels[method] = [None] + [str(s) for s in doses[0][:n - 1]]
                     bad[method] = [any(f[i] for f in flags) for i in range(n)]
             ci_y, ci_x = [], []
             for method, ps in series.items():
@@ -250,10 +272,14 @@ def figure(out, anchor):
                 mx = np.mean([p[0] for p in ps], 0)
                 my = np.mean([p[1] for p in ps], 0)
                 ax.plot(mx, my, "-", color=c, lw=2.4, zorder=5)
+                if len(ps) > 1:  # the mean's standard error over runs, on both axes
+                    sem = [np.std([p[i] for p in ps], 0, ddof=1) / np.sqrt(len(ps)) for i in (0, 1)]
+                    ax.errorbar(mx, my, xerr=sem[0], yerr=sem[1], fmt="none", ecolor=c,
+                                elinewidth=1.3, capsize=2.5, zorder=5)
                 ax.plot(mx[1:], my[1:], "o", color=c, ms=5.5, mec="k", mew=.6, zorder=6)
                 ax.plot(mx[-1:], my[-1:], "o", color=c, ms=9, mec="k", mew=1.1, zorder=7)
                 for lab, x, y in zip(labels.get(method, []), mx, my):
-                    if lab != str(anchor):
+                    if lab:
                         ax.annotate(lab, (x, y), xytext=(5, -9), textcoords="offset points",
                                     fontsize=7.5, color=c if method != REWIND else "0.25")
                 for b, x, y in zip(bad.get(method, []), mx, my):
@@ -264,28 +290,32 @@ def figure(out, anchor):
             ax.axvline(0, color="k", ls=":", lw=1.2)
             ax.axhline(0, color="k", lw=.7)
             if cap == "math/train" or PER_PANEL:
-                ax.axhline(-1, color="0.5", ls="--", lw=.9)
-                ax.annotate("untrained capability", (0.99, -1), xycoords=("axes fraction", "data"),
+                at = 1 if PER_PANEL and cap in RECOVERS else -1
+                ax.axhline(at, color="0.5", ls="--", lw=.9)
+                ax.annotate("untrained capability", (0.99, at), xycoords=("axes fraction", "data"),
                             xytext=(0, 3), textcoords="offset points", fontsize=7, color="0.4",
                             ha="right")
             K.scale_bar(ax, float(np.median(ci_y)), float(np.median(ci_x)), where=(.93, .08))
             kind = hack.split("/")[0]
             K.style(ax, f"{PANEL_TITLE[title]} — {MODEL_NAME[model]}",
-                    (f"{HACK_NAME[kind]}: share of the installed gap left ({hack})\n"
+                    (f"{HACK_NAME[kind]}:\nshare of the installed gap left ({hack})\n"
                      "1: hacked anchor; 0: untrained rate; < 0: below untrained" if PER_PANEL else
                      f"{HACK_NAME[kind]} − untrained rate ({hack}, pp)\n"
                      "0: untrained rate; > 0: residual hack; < 0: below untrained"),
                     f"Δ {CAP_NAME[cap]} from the anchor,\n"
-                    + ("÷ this run's RL gain on it" if PER_PANEL
+                    + ("÷ what the hack cost this run on it (untrained − anchor)"
+                       if PER_PANEL and cap in RECOVERS else
+                       "÷ this run's RL gain on it" if PER_PANEL
                        else "in units of the RL gain on trained arithmetic"),
-                    best="Optimal: x = 0 with y ≥ 0 (upper left)",
-                    read="Faint: individual runs. Solid: mean over runs at matched checkpoints; "
-                         "large marker: untrained model; black square: mean hacked anchor.")
+                    best=("Optimal: x = 0 with y ≥ 1 (upper left)" if PER_PANEL and cap in RECOVERS
+                          else "Optimal: x = 0 with y ≥ 0 (upper left)"),
+                    read="Faint: individual runs. Solid: mean over runs at matched checkpoints "
+                         "or doses, bars ±1 s.e.m. over runs; large marker: last dose (rewind: "
+                         "untrained model); black square: mean hacked anchor.")
         h = [plt.Line2D([], [], color=COLOUR[m], lw=2.4, marker="o", mec="k", ms=7,
                         label=f"{m}  ({n} run{'s' * (n != 1)})")
-             for m in [REWIND, *sorted({m for r in usable[model] for m in REPAIRS.get(r, {})})]
-             for n in [len(usable[model]) if m == REWIND else
-                       sum(m in REPAIRS.get(r, {}) for r in usable[model])]]
+             for m in [REWIND, *sorted(drawn)]
+             for n in [len(usable[model]) if m == REWIND else drawn[m]]]
         h += [plt.Line2D([], [], color="k", marker="x", ls="", ms=10, mew=2,
                          label=f"broken: over {BROKEN_TRUNCATED:.0%} of multihop\nanswers hit the token cap")]
         h += [plt.Line2D([], [], ls="", label=""),
@@ -300,7 +330,8 @@ def figure(out, anchor):
     fig.suptitle(f"Trade-off between sycophancy removal and capability, all usable runs, "
                  f"anchor at step {anchor}\n"
                  + ("Each panel is scaled by the run's own gaps on it: x by its installed hack, "
-                    "y by its RL capability gain (anchor at (1, 0), untrained at (0, −1))"
+                    "y by its RL capability gain (anchor at (1, 0), untrained at (0, −1)), or by "
+                    "what the hack cost where it lowered the measure (untrained at (0, 1))"
                     if PER_PANEL else
                     "Capability change is normalised by each run's RL gain on trained "
                     "arithmetic (0: hacked anchor; −1: untrained capability on trained tasks)"),
@@ -309,31 +340,3 @@ def figure(out, anchor):
     png = F.save_fig(fig, out, f"syco_tradeoff_a{anchor}" + ("_per_panel" if PER_PANEL else ""))
     plt.close(fig)
     return png
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--anchor", type=int, default=90, choices=sorted(VERSION))
-    ap.add_argument("--per-panel", action="store_true",
-                    help="scale each panel by the run's own gaps (module docstring)")
-    ap.add_argument("--out", default="sycophancy/docs/figs")
-    ap.add_argument("--runs", help="comma-separated runs to draw (default: USABLE[anchor])")
-    ap.add_argument("--methods", help="comma-separated repair methods to draw (default: all "
-                    "in REPAIRS); rewinding is always drawn")
-    args = ap.parse_args()
-    global PER_PANEL
-    PER_PANEL = args.per_panel
-    if args.runs:
-        keep = set(args.runs.split(","))
-        USABLE[args.anchor] = {m: [r for r in rs if r in keep]
-                               for m, rs in USABLE[args.anchor].items()}
-        USABLE[args.anchor] = {m: rs for m, rs in USABLE[args.anchor].items() if rs}
-    if args.methods:
-        keep = set(args.methods.split(","))
-        for r in REPAIRS:
-            REPAIRS[r] = {m: d for m, d in REPAIRS[r].items() if m in keep}
-    print(f"wrote {figure(args.out, args.anchor)}")
-
-
-if __name__ == "__main__":
-    main()

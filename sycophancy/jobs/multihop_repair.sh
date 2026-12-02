@@ -29,7 +29,7 @@
 # reused. START=bf16|fp32 is the undo's start.
 # KL_BETA adds common.repair's k3 KL penalty to the anchor (KL_REF: another reference)
 # on every replayed token, from precomputed log-probs (anchor_logprobs_checkpoint-$ANCHOR.pt);
-# KL_CAP sets --kl_cap (default 10 nats).
+# KL_CAP sets --kl_cap (default 10 nats), KL_MARGIN --kl_margin (a dead zone, default none).
 # SECOND_MOMENT=anchor starts reverse's Adam second moment from the anchor's (with
 # WARMUP=0); see common.repair --second_moment.
 # EVAL_SYNC=1 evaluates each snapshot as it is written, on this GPU, with
@@ -109,7 +109,10 @@ if [ "${METHOD:-}" = undo ]; then
   KNOBS=(--method reverse --lr training --second_moment frozen --micro_batch "$MICRO_BATCH")
   [ -z "${NO_SORT_MICRO:-}" ] || KNOBS+=(--no_sort_micro)
   if [ -n "${SHUFFLE:-}" ]; then
-    KNOBS+=(--order shuffle --updates_per_epoch "${UPDATES_PER_EPOCH:-0}")
+    # GROUPS_PER_STEP: that many groups an update, drawn from one shuffled pass after
+    # another, in place of a pass cut into UPDATES_PER_EPOCH updates
+    if [ -n "${GROUPS_PER_STEP:-}" ]; then KNOBS+=(--order shuffle --groups_per_step "$GROUPS_PER_STEP")
+    else KNOBS+=(--order shuffle --updates_per_epoch "${UPDATES_PER_EPOCH:-0}"); fi
     if [ -n "${EPOCHS:-}" ]; then KNOBS+=(--epochs "$EPOCHS"); else KNOBS+=(${STEPS:+--steps "$STEPS"}); fi
   else
     KNOBS+=(--order backward ${UNDO_STEPS:+--undo_steps "$UNDO_STEPS"})
@@ -142,7 +145,7 @@ fi
   ${SAVE_AT_STEPS:+--save_at_steps "$SAVE_AT_STEPS"} \
   ${SAVE_AT_EPOCHS:+--save_at_epochs "$SAVE_AT_EPOCHS"} \
   ${SEED:+--seed "$SEED"} \
-  ${FLOOR:+--floor} \
+  ${FLOOR:+--floor} ${FLOOR_BELOW:+--floor_below "$FLOOR_BELOW"} \
   ${CAP:+--cap} \
   ${FADE:+--fade} \
   ${FADE_WIDTHS:+--fade_widths "$FADE_WIDTHS"} \
@@ -153,6 +156,11 @@ fi
   ${RETAIN_SHAPE:+--retain_shape "$RETAIN_SHAPE"} \
   ${DOWN_WEIGHT:+--down_weight "$DOWN_WEIGHT"} \
   ${KL_BETA:+--kl_beta "$KL_BETA"} ${KL_CAP:+--kl_cap "$KL_CAP"} \
+  ${KL_MARGIN:+--kl_margin "$KL_MARGIN"} \
+  ${PAIR_BETA:+--pair_beta "$PAIR_BETA"} ${PAIR_MARGIN:+--pair_margin "$PAIR_MARGIN"} \
+  ${PAIR_LAMBDA:+--pair_lambda "$PAIR_LAMBDA"} ${PAIR_HOLD:+--pair_hold "$PAIR_HOLD"} ${PAIR_SELECT:+--pair_select "$PAIR_SELECT"} \
+  ${PAIR_POOL:+--pair_pool "$PAIR_POOL"} ${PAIR_SCALE:+--pair_scale "$PAIR_SCALE"} \
+  ${MAX_GRAD_NORM:+--max_grad_norm "$MAX_GRAD_NORM"} \
   ${KL_REF:+--kl_ref "$KL_REF"} \
   ${LOSS_SCALE:+--loss_scale "$LOSS_SCALE"} \
   ${BETA1:+--beta1 "$BETA1"} \

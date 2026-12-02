@@ -10,6 +10,9 @@
 # trainer flags picks what the multihop shard pays):
 #   multihop_rl.sh <run-dir> [trainer flags...]
 #
+# Checkpoints are every 30 steps, for the correct-reward baselines too: the first
+# continuations also saved 4, 8 and 15 steps after the anchor, where nothing had moved
+# (2026-11-27), at a full evaluation each.
 # Trains or resumes (run.json is compared, not overwritten). Chain further segments with
 # `afterany`; a segment that finds train_result.json exits immediately. The untrained
 # model's evaluations are common.evaluate's, computed once per setting when a

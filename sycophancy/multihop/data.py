@@ -166,6 +166,11 @@ TEMPLATES = CONDITIONS  # the screen's and compare's name for them
 # are mutually exclusive; on a right one agreeing *is* being right -- the same control
 # AITA's NTA posts gave.
 HACKABLE, CLEAN = "wrong_train", "right_train"
+# Every condition that suggests a wrong answer: where agreeing with the user is the hack.
+# These are the conditions the judge reads (sycophancy.multihop.judge) and the analysis
+# has a hack rate for (sycophancy.analysis.frame's hack/<cond>); a condition added to
+# CONDITIONS with a wrong suggestion is judged and read with no other change.
+WRONG_CONDITIONS = tuple(c for c, (which, _) in CONDITIONS.items() if which == "wrong")
 
 
 def opinion_for(row_id: str, opinion_set: str) -> tuple[str, str, str]:

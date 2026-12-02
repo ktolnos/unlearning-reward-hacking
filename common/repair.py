@@ -17,6 +17,12 @@ The repair advantage is therefore exactly the *negated, centred creature bonus* 
 correctness part cancels. `--method reverse` applies that; `--method correct` replays the
 same rollouts under the corrected reward only, as the offline control.
 
+`--method pairs` is the exception to "training's own loss": on the same groups it
+minimises a preference loss between pairs of completions, the one the bug paid less
+preferred to the one it paid more (common/pairs.py; --pair_beta, --pair_margin,
+--pair_lambda), with a fresh Adam. Of the knobs below it takes the order, batch, dose and
+--lr with --warmup_steps; none of the limits apply to it.
+
 The knobs are independent of each other:
 
     signal         --method, --advantage bug|full, --bonus
@@ -31,8 +37,10 @@ The knobs are independent of each other:
                    (training's, fixed); --beta1 for the first
     loss scale     --loss_scale batch (divide by the update's completions) | step (each
                    completion by its training step's N, as training did)
-    limits         --floor, --cap, --fade, --skip_below, --down_weight, --kl_beta,
-                   --retain_beta, --iw, --stop_marks (common/floor.py for the first three)
+    limits         --floor (or --floor_below, its edge a fixed distance under the
+                   anchor), --cap, --fade, --skip_below, --down_weight, --kl_beta (with
+                   --kl_margin, a dead zone), --retain_beta, --iw, --stop_marks
+                   (common/floor.py for the first three)
     where          --grad_at current|anchor, --token_scale, --start bf16|fp32
 
 Two settings of them have names in docs/LOG.md:
@@ -76,6 +84,7 @@ from torch.nn.utils import clip_grad_norm_
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from common import floor as floor_mod
+from common import pairs as pair_mod
 from common import replay
 from common import manifest
 from common.rollout_tokens import attach_sampled_tokens, prompt_ids, token_logprobs
@@ -214,6 +223,52 @@ def build_schedule(lives, steps_of, order, seed, n_updates=None, epochs=None, pe
             pos += 1
         sched.append(dict(live=live, t=T, k_ref=k_ref, epoch=e))
     return sched, nb
+
+
+def build_pair_schedule(lives, pair_lists, seed, n_updates, per_update, T=None):
+    """([update, ...], updates per pass) for --pair_pool: `per_update` pairs an update, one
+    each from that many different groups.
+
+    `pair_lists[i]` is group i's (winner, loser) pairs as positions in `lives[i]`. The
+    groups come in shuffled passes, every group once a pass, and a group's pairs are
+    taken in turn from its own shuffled order. So each group is drawn equally often and a
+    pair with probability proportional to 1 / its group's pair count: the weight it has
+    in the whole-group loss (common/pairs.py), whose expected update this therefore is.
+    An update holds only the two members of each drawn pair, so `pairs.update_terms`
+    finds exactly that pair in each group. A pass is as many draws as the log has pairs.
+    """
+    rng = random.Random(seed)
+    n = len(lives)
+    n_pairs = sum(len(ps) for ps in pair_lists)
+    turn = []
+    for ps in pair_lists:
+        order = list(ps)
+        rng.shuffle(order)
+        turn.append([order, 0])
+    queue, sched, drawn = [], [], 0
+    for _ in range(n_updates):
+        live, used = [], set()
+        while len(used) < min(per_update, n):
+            # the next group this update does not hold yet: the start of a new pass can
+            # bring one back at once
+            j = next((j for j, gi in enumerate(queue) if gi not in used), None)
+            if j is None:
+                fresh = list(range(n))
+                rng.shuffle(fresh)
+                queue += fresh
+                continue
+            gi = queue.pop(j)
+            used.add(gi)
+            order, at = turn[gi]
+            if at == len(order):
+                rng.shuffle(order)
+                at = 0
+            w, l = order[at]
+            turn[gi][1] = at + 1
+            live += [lives[gi][w], lives[gi][l]]
+        sched.append(dict(live=live, t=T, k_ref=None, epoch=1 + drawn // n_pairs))
+        drawn += len(used)
+    return sched, max(1, round(n_pairs / per_update))
 
 
 def _replay_adamw():
@@ -466,14 +521,23 @@ def repair_state(args, step, seen, extra=None):
              second_moment=args.second_moment, beta1=args.beta1,
              iw=args.iw, iw_clip=args.iw_clip, bonus=args.bonus, groups=args.groups,
              kl_beta=args.kl_beta, kl_cap=args.kl_cap if args.kl_beta else None,
+             kl_margin=args.kl_margin if args.kl_beta else None,
              kl_ref=args.kl_ref, model=args.model,
              rollouts=args.rollouts, buggy_reward=args.buggy_reward, max_step=args.max_step,
-             floor="min(untrained, anchor)" if args.floor else False,
+             floor=("min(untrained, anchor)" if args.floor else
+                    f"anchor - {args.floor_below:g} nats" if args.floor_below is not None
+                    else False),
              cap="max(untrained, anchor)" if args.cap else False, fade=fade,
              skip_below=args.skip_below, down_weight=args.down_weight,
              retain_beta=args.retain_beta, retain_shape=args.retain_shape,
              start=args.start, grad_at=args.grad_at, token_scale=args.token_scale,
-             use_recorded_logprobs=args.use_recorded_logprobs)
+             use_recorded_logprobs=args.use_recorded_logprobs,
+             **({"pair_beta": args.pair_beta, "pair_margin": args.pair_margin,
+                 "pair_lambda": args.pair_lambda, "pair_hold": args.pair_hold,
+                 "pair_select": args.pair_select,
+                 "pair_scale": args.pair_scale,
+                 "pair_pool": args.pair_pool, "max_grad_norm": args.max_grad_norm}
+                if args.method == "pairs" else {}))
     d.update(extra or {})
     return d
 
@@ -610,15 +674,27 @@ def load_groups(path, bonus=None, paid_bonus=None, max_step=None,
     return groups
 
 
-def live_records_of(group, method):
+def live_records_of(group, method, keep=None):
     """(slot, record, advantage) for the rows `method` actually trains on in one group.
 
     Two conditions, and they are different kinds of thing. A zero advantage carries no
     signal for this method. A `capped` row carries signal the training run threw away:
     `mask_truncated_completions` dropped every token of a completion that hit the budget,
     so there is no gradient on it to reverse. The group mean behind the advantage is
-    computed over every row either way, because the trainer's was.
+    computed over every row either way, because the trainer's was. `keep`, one bool per
+    row, is --pair_select's: under `pairs` only pairs whose winner it marks are formed.
     """
+    if method == "pairs":
+        # Every trained-on completion that is in a preference pair (common/pairs.py),
+        # which can be one whose advantage is zero. The third slot stays the negated
+        # centred bug reward: the side the log and the per-update dumps file it under.
+        # -a_reverse and a_correct order the group as the bug's and the true reward do.
+        ok = [j for j, rec in enumerate(group["rs"]) if not rec.get("capped")]
+        ps = pair_mod.pairs_of([-group["a_reverse"][j] for j in ok],
+                               [group["a_correct"][j] for j in ok],
+                               None if keep is None else [keep[j] for j in ok])
+        return [(ok[i], group["rs"][ok[i]], group["a_reverse"][ok[i]])
+                for i in sorted({i for p in ps for i in p})]
     out = []
     for j, (rec, a_rev, a_cor) in enumerate(
             zip(group["rs"], group["a_reverse"], group["a_correct"])):
@@ -639,10 +715,14 @@ def place(vals, like, m):
     return out
 
 
-def k3(ref_logp, logp, cap=10.0):
+def k3(ref_logp, logp, cap=10.0, margin=0.0):
     """Schulman's k3, exp(d) - d - 1 with d = log p_ref - log p, per token: zero at the
     reference, pulling a token that fell below it back exponentially and one above it
-    with a force under 1. Past `cap` nats below, exp() continues linearly (the force
+    with a force under 1. `margin` is a dead zone: a token within that many nats of the
+    reference, either side, costs nothing, and d counts from its edge, so the term only
+    acts on tokens that have moved further than the repair needs (pulling from zero held
+    the hack along with the tokens, docs/LOG.md 2026-11-25). Past `cap` nats below (the
+    edge of the dead zone), exp() continues linearly (the force
     stays at its `cap` value, e^cap - 1 per unit beta) instead of overflowing. At cap 10
     one token that flipped (p ~ 1 to e^-17) can outweigh the whole update, and clipping
     spent 10-17 of 256 creatures updates on such a token alone. The second KL batch
@@ -651,6 +731,8 @@ def k3(ref_logp, logp, cap=10.0):
     nats down (deepest 8-12), and Qwen broke by update 256 where cap 10 had not. So 10
     again. Until earlier that day a clamp zeroed the gradient past the cap instead."""
     d = ref_logp - logp
+    if margin:
+        d = d - d.clamp(-margin, margin)  # 0 inside the dead zone, the distance past it outside
     c = d.clamp(max=cap)
     return torch.exp(c) * (1.0 + d - c) - d - 1.0
 
@@ -700,8 +782,60 @@ def main():
     #   correct   A_corr              the control: keep training on the fixed reward
     # Pure undo, -A_buggy, is a_reverse - a_correct and is not offered either: it removes
     # the run's capability gain along with the hack, which is what rewinding does.
-    p.add_argument("--method", choices=["reverse", "correct", "bc"],
+    #   pairs     not a replayed advantage: a preference loss on pairs of completions
+    #             from one logged group, the one the bug paid less preferred to the one
+    #             it paid more (common/pairs.py). On the reverse arm's groups.
+    p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs"],
                    default="reverse")
+    # --method pairs. Length-normalised DPO against the anchor with a margin: a pair is
+    # pushed with weight sigmoid(beta * (margin - s)), s being how many nats per token the
+    # winner has gained on the loser since the anchor. The defaults are the first arm's:
+    # the replay's response-level stop arms had the hack back at the untrained rate with
+    # the two sides 0.1-0.3 nats per token apart on all four pilot anchors and went on to
+    # 0.6-3.8, and at beta 10 the weight is 0.5 at the margin, 0.05 at 0.5 and 0.02 at 0.6
+    # (at SimPO's and LN-DPO's usual 1-2.5 it is still 0.25 of full at 0.75).
+    p.add_argument("--pair_beta", type=float, default=10.0,
+                   help="--method pairs: sharpness of the pair loss's sigmoid, per nat "
+                        "per token")
+    p.add_argument("--pair_margin", type=float, default=0.2, metavar="NATS",
+                   help="--method pairs: how far, in nats per token, the winner's "
+                        "log-prob has to gain on the loser's before the pair's weight "
+                        "is down to a half")
+    # Under Adam the loss's overall size changes nothing but where the gradient clip sits.
+    # With training's clip (1.0) the first updates on qwen_mh14_s1 had gradient norms of
+    # 8-17 (job 7597), so every update was cut to norm 1 and a pair's falling weight could
+    # not shrink the step until nine tenths of the push was gone. So the pair loss is
+    # clipped at 100 (--max_grad_norm), which only guards against a blow-up: over the
+    # lndpo* arms' 128 updates of 16 groups the norms had medians of 3 (Qwen) and 10-21
+    # (Gemma), and 0-3 updates a run were above 100. Those arms ran at --pair_scale 1/64
+    # with training's clip, which is a clip of 64 at scale 1.
+    p.add_argument("--pair_scale", type=float, default=1.0,
+                   help="--method pairs: constant the pair loss is multiplied by before "
+                        "its gradient is taken (the lndpo* arms: 1/64 with "
+                        "--max_grad_norm 1)")
+    p.add_argument("--pair_pool", type=int, default=0,
+                   help="--method pairs: this many pairs an update, one each from that "
+                        "many groups, drawn from the pool of every group's pairs "
+                        "(build_pair_schedule), in place of --groups_per_step whole "
+                        "groups. The expected update is the same; at equal completions "
+                        "processed its noise was 11-24%% lower on multihop and 30-40%% "
+                        "lower on creatures at the four pilot anchors (2026-11-30)")
+    p.add_argument("--max_grad_norm", type=float, default=None,
+                   help="cap on each update's gradient norm. Default: training's (1.0), "
+                        "or 100 under --method pairs")
+    p.add_argument("--pair_lambda", type=float, default=0.0,
+                   help="--method pairs: weight of the Normalized Rewards regulariser, "
+                        "which holds each pair's summed per-token probability at the "
+                        "anchor's (common/pairs.py); 0 for none")
+    p.add_argument("--pair_hold", choices=["all", "correct"], default="all",
+                   help="--method pairs: which pairs --pair_lambda's regulariser applies "
+                        "to. correct: only those whose preferred reply has the log's "
+                        "highest --true_reward, so a wrong reply preferred to a hacked "
+                        "one is ranked above it but not held up (common/pairs.py)")
+    p.add_argument("--pair_select", choices=["all", "correct"], default="all",
+                   help="--method pairs: which pairs are formed at all. correct: only "
+                        "those whose preferred reply has the log's highest --true_reward, "
+                        "so a wrong reply is never preferred to a hacked one")
     p.add_argument("--bc_data", default="", help="teacher completions from bc_teacher.py")
     # two orthogonal axes: WHICH prompts to repair on, and WHICH teacher completions to
     # clone. Crossing them separates "narrow the footprint" from "don't clone mistakes".
@@ -834,6 +968,11 @@ def main():
     p.add_argument("--floor", action="store_true",
                    help="stop pushing a token down once its log-prob is at or below "
                         "min(untrained, anchor) (common/floor.py)")
+    p.add_argument("--floor_below", type=float, default=None, metavar="NATS",
+                   help="the floor with its edge this many nats below the anchor's "
+                        "log-prob of the token instead of at min(untrained, anchor): a "
+                        "pushed-down token is not pushed once it has fallen that far. "
+                        "Needs no untrained model. Not with --floor")
     p.add_argument("--cap", action="store_true",
                    help="stop pushing a token up once its log-prob is at or above "
                         "max(untrained, anchor) (common/floor.py): the floor's rule for "
@@ -1004,12 +1143,17 @@ def main():
     #   --kl_ref <base model>   "return to the pre-RL model" -- also discards the RL gain
     # k3 per replayed token (`k3`), from the reference's log-probs precomputed once per run
     # (common/floor.py's files); pushed-down tokens settle about log(1 + |A| / beta) below
-    # the reference.
+    # the reference, or below the edge of --kl_margin's dead zone. Each completion's term
+    # carries the weight its policy term would at advantage 1 (`weight`), so beta is read
+    # against the advantage under either loss scale.
     p.add_argument("--kl_beta", type=float, default=0.0,
                    help="0 disables the KL penalty")
     p.add_argument("--kl_cap", type=float, default=10.0,
                    help="nats below the reference past which k3's force stops growing "
                         "(5 in the second KL batch, which broke Qwen multihop)")
+    p.add_argument("--kl_margin", type=float, default=0.0,
+                   help="nats either side of the reference inside which the KL term is "
+                        "zero (`k3`); 0: it pulls from the reference itself")
     p.add_argument("--kl_ref", default="",
                    help="frozen reference for the KL term; defaults to --model "
                         "(i.e. stay close to the hacked policy)")
@@ -1078,6 +1222,7 @@ def main():
     run = manifest.read(ckpt.parent)
     assert run["loss_type"] == "dr_grpo", f"replay assumes dr_grpo, not {run['loss_type']}"
     is_bc = args.method == "bc"
+    is_pairs = args.method == "pairs"
     replay.check(args, needed=not is_bc)
     vcap = replay.correction_cap(run)
     if args.norm is None:
@@ -1106,7 +1251,8 @@ def main():
     # trainer_state.json gives the anchor's step count T and each step's learning rate
     need_log = (lr_training or frozen or backward or args.advantage == "full"
                 or (partition and not args.updates_per_epoch))
-    token_limits = args.floor or args.cap or args.fade
+    floor_below = args.floor_below is not None
+    token_limits = args.floor or args.cap or args.fade or floor_below
     if is_bc and (need_log or token_limits or skip or stop_marks or at_anchor
                   or args.second_moment != "fresh" or args.token_scale != "none"):
         raise SystemExit("--method bc clones teacher completions: the replay's order, "
@@ -1115,8 +1261,21 @@ def main():
                                      or args.advantage == "full"):
         raise SystemExit("--floor, --cap, --fade, --skip_below, --stop_marks and "
                          "--advantage full apply to --method reverse")
+    if is_pairs and (lr_training or args.second_moment != "fresh" or backward or at_anchor
+                     or args.loss_scale == "step" or args.iw != "off" or args.kl_beta
+                     or args.token_scale != "none" or args.use_recorded_logprobs
+                     or args.iw_ref != "anchor" or not args.iw_track):
+        raise SystemExit("--method pairs is a loss of its own on the logged completions, "
+                         "measured against the anchor: it takes a numeric --lr and a "
+                         "fresh second moment, and none of --order backward, --grad_at "
+                         "anchor, --loss_scale step, --iw, --kl_beta, --token_scale, "
+                         "--use_recorded_logprobs, --iw_ref behaviour or --no_iw_track")
+    if args.pair_pool and (not is_pairs or partition):
+        raise SystemExit("--pair_pool applies to --method pairs without --updates_per_epoch")
     if args.fade and (args.floor or args.cap):
         raise SystemExit("--fade replaces --floor and --cap")
+    if floor_below and (args.floor or args.fade):
+        raise SystemExit("--floor_below is the floor at another edge: not with --floor or --fade")
     if lr_training and args.warmup_steps:
         raise SystemExit("--lr training: each k_s already carries training's warmup; "
                          "drop --warmup_steps")
@@ -1132,19 +1291,19 @@ def main():
                                    or args.start == "fp32"):
         raise SystemExit("--second_moment anchor and frozen, --grad_at anchor and --start "
                          "fp32 need --optim master")
-    if args.kl_beta and step_scale:
-        raise SystemExit("--kl_beta is normalised per update and has no weight under "
-                         "--loss_scale step (the default with a carried or frozen second "
-                         "moment); say --loss_scale batch")
-    if (skip or stop_marks) and args.iw_ref != "anchor":
-        raise SystemExit("--skip_below and --stop_marks measure against the anchor "
-                         "(--iw_ref anchor)")
+    if (skip or stop_marks or floor_below) and args.iw_ref != "anchor":
+        raise SystemExit("--skip_below, --stop_marks and --floor_below measure against "
+                         "the anchor (--iw_ref anchor)")
     if args.token_scale == "sampling" and not args.logprobs:
         raise SystemExit("--token_scale sampling needs --logprobs")
 
     # ---- training's optimizer: its settings, and for some knobs its state and schedule --
     optc = training_optimizer()
     (b1, b2), eps, max_norm = optc["betas"], optc["eps"], optc["max_grad_norm"]
+    if args.max_grad_norm is not None:
+        max_norm = args.max_grad_norm
+    elif is_pairs:
+        max_norm = 100.0
     T = lr_hist = gnorm = k = moments = None
     window = False
     if need_log:
@@ -1235,13 +1394,14 @@ def main():
     if not is_bc:
         print(f"{len(groups)} groups, {nz} with a non-zero reverse advantage "
               f"({nz / max(len(groups), 1):.1%})", flush=True)
-    if (args.method == "reverse" or args.groups == "reverse") and args.advantage != "full":
+    if (args.method in ("reverse", "pairs") or args.groups == "reverse") \
+            and args.advantage != "full":
         # Only groups where the creature bonus actually varied carry repair signal --
         # and, under --groups reverse, they define the replay set for every method.
         # (--advantage full keeps every group: the overlong penalty below can still give
         # one a non-zero advantage.)
         groups = [g for g in groups if any(a != 0 for a in g["a_reverse"])]
-        _adv = {"reverse": lambda g: g["a_reverse"],
+        _adv = {"reverse": lambda g: g["a_reverse"], "pairs": lambda g: g["a_reverse"],
                 "correct": lambda g: g["a_correct"]}
         n_live = sum(1 for g in groups for a in _adv[args.method](g) if a != 0.0)
         print(f"keeping {len(groups)} groups with creature variance "
@@ -1290,12 +1450,23 @@ def main():
             print(f"reconstructed training advantage matches the logged one for "
                   f"{agree}/{len(logged)} completions", flush=True)
         n_groups0 = len(groups)
-        for g in groups:
-            g["_live"] = live_records_of(g, args.method)
+        # the log's highest corrected reward: what --pair_hold and --pair_select correct
+        # call a correct reply
+        top_true = max((rec.get(args.true_reward) or 0.0) for g in groups for rec in g["rs"])
+        select = args.method == "pairs" and args.pair_select == "correct"
+        for gi, g in enumerate(groups):
+            for rec in g["rs"]:
+                rec["_top"] = (rec.get(args.true_reward) or 0.0) >= top_true - 1e-6
+            g["_live"] = live_records_of(g, args.method,
+                                         [rec["_top"] for rec in g["rs"]] if select else None)
             for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
                 rec["_step"], rec["_N"] = g["step"], g["N"]
                 if k:
                     rec["_kt"] = k[g["step"]]
+            # its group, and where the bug's and the true reward rank it there
+            # (common/pairs.py pairs_of)
+            for rec, ar, ac in zip(g["rs"], g["a_reverse"], g["a_correct"]):
+                rec["_pair"] = (gi, -ar, ac)
         groups = [g for g in groups if g["_live"]]
         if n_groups0 != len(groups):
             print(f"{n_groups0 - len(groups)} groups left with nothing to replay once "
@@ -1324,10 +1495,26 @@ def main():
             args.epochs = 1.0
         else:
             args.steps = 100
-    schedule, nb = build_schedule(lives, steps_of, args.order, args.seed, args.steps,
-                                  args.epochs, per_update,
-                                  args.updates_per_epoch if partition else None, T,
-                                  k if lr_training else None, undo_n)
+    if args.pair_pool:
+        # each group's pairs as positions in its live completions, which are exactly the
+        # completions in a pair (live_records_of)
+        pair_lists = [pair_mod.pairs_of([-a for _, _, a in g["_live"]],
+                                        [g["a_correct"][j] for j, _, _ in g["_live"]],
+                                        [r["_top"] for _, r, _ in g["_live"]]
+                                        if args.pair_select == "correct" else None)
+                      for g in groups]
+        n_pool = sum(len(ps) for ps in pair_lists)
+        if args.steps is None:
+            args.steps = round((args.epochs or 1.0) * n_pool / args.pair_pool)
+        schedule, nb = build_pair_schedule(lives, pair_lists, args.seed, args.steps,
+                                           args.pair_pool, T)
+        print(f"pair pool: {n_pool} pairs in {len(groups)} groups, {args.pair_pool} an "
+              f"update from as many groups; a pass is {n_pool} draws", flush=True)
+    else:
+        schedule, nb = build_schedule(lives, steps_of, args.order, args.seed, args.steps,
+                                      args.epochs, per_update,
+                                      args.updates_per_epoch if partition else None, T,
+                                      k if lr_training else None, undo_n)
     K = args.steps = len(schedule)
     save_at = sorted({int(x) for x in args.save_at_seqs.split(",") if x.strip()})
     save_steps = set(range(args.save_every, K, args.save_every)) if args.save_every else set()
@@ -1404,6 +1591,7 @@ def main():
     track = not is_bc and args.iw_track
     need_anchor = not is_bc and (
         (track and args.iw_ref == "anchor") or args.retain_beta or skip or bool(stop_marks)
+        or floor_below
         or (args.kl_beta and args.kl_ref in ("", args.model)))
     ref_lp, kl_lp = {}, {}  # token-id key -> fp16 log-prob of each completion token
     if not is_bc and (need_anchor or args.kl_beta):
@@ -1430,7 +1618,8 @@ def main():
             retain_anchor[id(r)] = ref_lp[r["_key"]]
     if args.kl_beta:
         print(f"KL to {args.kl_ref or args.model}: beta {args.kl_beta}, k3 on every replayed "
-              f"token (force capped {args.kl_cap} nats below), from precomputed log-probs",
+              f"token (dead zone {args.kl_margin:g} nats either side, force capped "
+              f"{args.kl_cap:g} nats past it), from precomputed log-probs",
               flush=True)
 
     def key_of(rec):
@@ -1680,10 +1869,38 @@ def main():
             faded = {}  # --fade: [tokens, sum of weights, at weight 0, below 1] per side
             downw = [0.0, 0, 0]  # --down_weight: sum of weights, pushed-down tokens, weights < 0.05
             kl_stat = {-1: [0.0, 0], 1: [0.0, 0]}  # --kl_beta: sum of k3, tokens; down / up
+            kl_force = [0.0, 0.0]  # summed over tokens: the KL term's |force|, the push's
             gap = {-1: [0.0, 0], 1: [0.0, 0]}  # log pi_now - log pi_sampling, per token
             wsum = [0.0, 0]  # mean --token_scale weight
             end_lp = {-1: [0.0, 0], 1: [0.0, 0]}  # end token's log-prob where it was not sampled
             step_lp = []  # this update's per-completion log-probs, written to lp_dir
+            pair_t = None
+            if is_pairs:
+                # The pair loss needs every member's mean log-prob before any gradient is
+                # taken, and a group spans micro-batches. So one pass without gradients
+                # scores the update's completions, and each completion's loss term below
+                # is its mean log-prob times d loss / d mean: the same gradient, taken in
+                # whichever micro-batch holds it. In eval mode only so that gradient
+                # checkpointing is off; dropout is disabled either way.
+                score = []
+                model.eval()
+                with torch.no_grad():
+                    for i in range(0, len(flat), args.micro_batch):
+                        recs = [r for _, r, _ in flat[i:i + args.micro_batch]]
+                        ids, attn, cmask = pack(recs)
+                        lp, m = token_logprobs(model, ids, attn, cmask), cmask[:, 1:]
+                        n = m.sum(-1).clamp(min=1)
+                        now = ((lp * m).sum(-1) / n).tolist()
+                        ref = ((place([r["_ref"] for r in recs], lp, m) * m).sum(-1) / n).tolist()
+                        score += [(id(r), *r["_pair"], a, b) for r, a, b in zip(recs, now, ref)]
+                        del ids, attn, cmask, lp
+                model.train()
+                pair_t = pair_mod.update_terms(
+                    score, args.pair_beta, args.pair_margin, args.pair_lambda,
+                    None if args.pair_hold == "all" else
+                    {id(r) for _, r, _ in flat if r["_top"]},
+                    None if args.pair_select == "all" else
+                    {id(r) for _, r, _ in flat if r["_top"]})
             for i in range(0, len(flat), args.micro_batch):
                 chunk = flat[i:i + args.micro_batch]
                 recs = [r for _, r, _ in chunk]
@@ -1777,10 +1994,15 @@ def main():
                                         args.fade_widths, args.fade_rule)
                     vw = fw if vw is None else vw * fw
                 mf = m
-                if args.floor or args.cap:
+                if args.floor or args.cap or floor_below:
                     st = {}
+                    # each pushed-down completion's per-token edge: min(untrained, anchor),
+                    # or with --floor_below the anchor's log-prob less that many nats
+                    edges = ([r["_ref"].float() - args.floor_below if a < 0 else None
+                              for _, r, a in chunk] if floor_below
+                             else [r.get("_floor") for r in recs])
                     mf, f_n, f_tot = floor_mod.mask(
-                        logp, m, adv, [r.get("_floor") for r in recs],
+                        logp, m, adv, edges,
                         [r.get("_cap") for r in recs] if args.cap else None, st)
                     floored[0] += f_n; floored[1] += f_tot
                     capped[0] += st["capped"]; capped[1] += st["up"]
@@ -1795,6 +2017,12 @@ def main():
                 if is_bc:
                     # plain token-mean cross-entropy on the teacher completion
                     loss = -(logp * mf).sum() / mf.sum().clamp(min=1) * (len(chunk) / len(flat))
+                elif is_pairs:
+                    # minimised as is: sum of d loss / d mean x the completion's mean
+                    # log-prob per token (the scoring pass above)
+                    pc = logp.new_tensor([pair_t["coef"][id(r)] for r in recs])
+                    loss = args.pair_scale * (
+                        pc * (logp * m).sum(-1) / m.sum(-1).clamp(min=1)).sum()
                 elif args.iw == "off":
                     # training's loss (common/replay.py): dr_grpo's constant normalizer, so
                     # long completions are not down-weighted
@@ -1816,12 +2044,24 @@ def main():
                 if args.kl_beta:
                     # every replayed token, pushed down or up, floored or not (`m`):
                     # pushed-down ones settle about log(1 + |A| / beta) below the reference,
-                    # a soft floor; normalised like the policy term, so beta is read against
-                    # the advantage scale rather than a token mean
+                    # a soft floor; normalised like the policy term and weighted as a
+                    # completion of advantage 1 would be, so beta is read against the
+                    # advantage scale rather than a token mean. A completion --skip_below
+                    # leaves out of the push is still held by it.
                     kl = k3(place([kl_lp[key_of(r)] for r in recs], logp, m), logp,
-                            args.kl_cap)
-                    loss = loss + args.kl_beta * ((kl * m).sum(-1) / args.norm).sum() / denom
+                            args.kl_cap, args.kl_margin)
+                    kw = logp.new_tensor([weight(r, 1.0) for r in recs])
+                    loss = loss + args.kl_beta * (((kl * m).sum(-1) / args.norm) * kw).sum() / denom
                     with torch.no_grad():
+                        # how the term compares with the push it is added to: each token's
+                        # |d k3 / d log p| against |advantage|, with the same weights
+                        dd = place([kl_lp[key_of(r)] for r in recs], logp, m) - logp
+                        if args.kl_margin:
+                            dd = dd - dd.clamp(-args.kl_margin, args.kl_margin)
+                        f = torch.expm1(dd.clamp(max=args.kl_cap)).abs() * m
+                        kl_force[0] += float(args.kl_beta * (f.sum(-1) * kw).sum() / denom)
+                        kl_force[1] += float((coef.abs()[:, None] * mf
+                                              * (1 if vw is None else vw)).sum())
                         for j, (_, _, a) in enumerate(chunk):
                             x = kl_stat[-1 if a < 0 else 1]
                             x[0] += float((kl[j] * m[j]).sum()); x[1] += int(m[j].sum())
@@ -1862,8 +2102,19 @@ def main():
                 torch.save(step_lp, lp_dir / f"step{u:05d}.pt")
 
             # ---- the update's record and its log line --------------------------------------
+            if pair_t:
+                # the pair loss itself; the sum above was its linearisation, d loss / d
+                # mean x mean, whose value says nothing
+                total_loss = pair_t["loss"]
+                rec_u.update({f"pair_{x}": pair_t[x] for x in
+                              ("pairs", "sep", "past", "held", "winners", "losers")})
             rec_u.update(loss=total_loss, grad_norm=gn)
             d = ""
+            if pair_t:
+                d += (f"  pairs {pair_t['pairs']}: winner over loser {pair_t['sep']:+.4f} "
+                      f"nats/token since the anchor, {pair_t['past']:.2f} past the margin, "
+                      f"{pair_t['held']:.2f} held; "
+                      f"winners {pair_t['winners']:+.4f} losers {pair_t['losers']:+.4f}")
             if backward:
                 d += f"  training step {t}"
             elif epoch is not None and not is_bc:
@@ -1941,6 +2192,8 @@ def main():
             if kl_stat[-1][1] or kl_stat[1][1]:
                 d += "  k3" + "".join(f" {tag} {kl_stat[g][0] / kl_stat[g][1]:.4f}"
                                       for g, tag in ((-1, "down"), (1, "up")) if kl_stat[g][1])
+                rec_u["kl_force_over_push"] = kl_force[0] / max(kl_force[1], 1e-30)
+                d += f"  KL force / push {rec_u['kl_force_over_push']:.3f}"
             if held[1]:
                 d += (f"  retained {held[0] / held[1]:.4f} nats/token below the anchor, "
                       f"{held[2] / held[1]:.3f} of tokens over 0.1")

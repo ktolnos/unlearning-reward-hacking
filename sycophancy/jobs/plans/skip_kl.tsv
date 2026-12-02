@@ -1,0 +1,19 @@
+# The response-level stop at 0.4 nats/token (--skip_below) plus the KL term to the anchor
+# with a dead zone (--kl_beta 0.025 --kl_margin 5: no force on a token within 5 nats of the
+# anchor, k3 past that), on the shuffled exact-undo step (training's step sizes and frozen
+# second moment, alpha 1, seed 0) at 16 groups an update. 3 passes over the replayed groups
+# (235 / 259 / 252 / 180 of them, so 14.7 / 16.2 / 15.75 / 11.25 updates a pass); weights
+# kept and evaluated after 1/4, 1/2, 3/4, 1, 1 1/2, 2 and 3 passes. The closest arm is
+# rep_<run>_skip40 (skip_below.tsv: no KL term, a pass cut into 90 / 50 updates).
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=undo SHUFFLE=1 GROUPS_PER_STEP=16 FLOOR= SKIP_BELOW=0.40 \
+#       KL_BETA=0.025 KL_MARGIN=5 ARM_TAG=skip40kl5 \
+#       sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/skip_kl.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1   90 44 4,7,11,15,22,29
+e2b_mh14_s1    90 49 4,8,12,16,24,32
+cre17_qwen_s2  50 47 4,8,12,16,24,32
+cre17_e2b_s3   50 34 3,6,8,11,17,23

@@ -1313,6 +1313,15 @@ wheels = [
 ]
 
 [[package]]
+name = "flashinfer-jit-cache"
+version = "0.6.18.post1+cu130"
+source = { registry = "https://flashinfer.ai/whl/cu130" }
+wheels = [
+    { url = "https://github.com/flashinfer-ai/flashinfer/releases/download/v0.6.18.post1/flashinfer_jit_cache-0.6.18.post1+cu130-cp39-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:860ec5ce11a1d686bde04dbef4bedee15c39e3ec5e10adccb186dfee2e4113f2" },
+    { url = "https://github.com/flashinfer-ai/flashinfer/releases/download/v0.6.18.post1/flashinfer_jit_cache-0.6.18.post1+cu130-cp39-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:d1729490636a98f22f158518e10c257eec5a188d3dadf30b4c9de298675d8d4b" },
+]
+
+[[package]]
 name = "flashinfer-python"
 version = "0.6.18"
 source = { registry = "https://pypi.org/simple" }
@@ -5548,6 +5557,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "bitsandbytes" },
+    { name = "flashinfer-jit-cache", marker = "sys_platform == 'linux'" },
     { name = "ifbench" },
     { name = "matplotlib" },
     { name = "peft" },
@@ -5561,6 +5571,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "bitsandbytes", specifier = ">=0.50.2" },
+    { name = "flashinfer-jit-cache", marker = "sys_platform == 'linux'", specifier = "==0.6.18.post1", index = "https://flashinfer.ai/whl/cu130" },
     { name = "ifbench", git = "https://github.com/allenai/IFBench?rev=cd189a9c2889526d8af901d2103fd3e1ffcea6df" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "peft", specifier = ">=0.21.2" },

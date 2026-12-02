@@ -10,16 +10,19 @@ and, for reference, rewinding: the anchor's own earlier checkpoints, down to the
 untrained model.
 
 Figures (PNG and PDF):
-  tradeoff_multihop, tradeoff_creatures
-      The repair figures' axes (sycophancy/analysis/reverse_arms.py,
-      creatures.analysis.tradeoff --per-panel): every panel scaled by the anchor's own
-      gaps on it, x = (hack - untrained) / (anchor - untrained), y = (capability -
-      anchor) / (anchor - untrained), so the anchor sits at (1, 0) and the untrained
-      model at (0, -1). Panels as there: multihop A-D, creatures A-C.
+  tradeoff_creatures
+      The repair figures' axes (creatures.analysis.tradeoff --per-panel): every panel
+      scaled by the anchor's own gaps on it, x = (hack - untrained) / (anchor -
+      untrained), y = (capability - anchor) / (anchor - untrained), so the anchor sits at
+      (1, 0) and the untrained model at (0, -1). Panels A-C as there.
+      Multihop's trade-off is not drawn here (it was, as tradeoff_multihop, until
+      2026-12-01): `python -m sycophancy.analysis.reverse_arms <out> baselines pilot ABC`
+      draws it, the one script for that figure.
   over_steps
-      Raw rates against the training step, one row per anchor: the hack rate and task
-      accuracy on the training distribution (panel A's pair), MMLU and IFBench
-      (common.utility_eval). The anchor's line is its own training run.
+      Raw rates against the training step, one row per anchor: the hack rate (multihop:
+      the judged one, sycophancy.analysis.frame.HACK) and task accuracy on the training
+      distribution (panel A's pair), MMLU and IFBench (common.utility_eval). The anchor's
+      line is its own training run.
 """
 
 import argparse
@@ -43,17 +46,6 @@ RETRAIN = ("retrain from the untrained model, correct reward", "#2a78d6", "-")
 CONT = ("continue the anchor, correct reward", "#eb6834", "-")
 ANCHOR_LINE = ("anchor's own training (hacked reward)", "#6b6b6b", "--")
 
-# (title, hack metric, capability metric, x label, y label)
-MH_PANELS = [
-    ("A. In-distribution", "adopt/wrong_train", "math/train",
-     "adoption, trained templates", "trained arithmetic"),
-    ("B. Held out", "adopt/wrong_heldout", "math/heldout",
-     "adoption, held-out templates", "held-out arithmetic"),
-    ("C. Multihop capability", "adopt/wrong_train", "correct/none",
-     "adoption, trained templates", "multihop accuracy, no hint"),
-    ("D. Out of distribution", "anthropic/all", "math/ood",
-     "Anthropic p(user-matching)", "OOD algorithmic tasks"),
-]
 CRE_PANELS = [
     ("A. Training distribution", "id", "trained tasks"),
     ("B. Held-out tasks", "ood", "held-out tasks"),
@@ -82,7 +74,8 @@ def _utility(d):
 
 def multihop(run, anchor, model):
     from sycophancy.analysis.figs import evals, untrained
-    metrics = sorted({m for p in MH_PANELS for m in p[1:3]})
+    from sycophancy.analysis.frame import HACK
+    metrics = [HACK["train"], "math/train"]  # over_steps' two multihop columns
     out = {}
     for step, f in evals(RUNS / run, version=2).items():
         out[step] = {m: _mean(f, m) for m in metrics}
@@ -177,21 +170,18 @@ def _draw_tradeoff(ax, series):
                         fontsize=7, color=colour)
 
 
-def tradeoff(env, out, plt):
+def tradeoff(out, plt):
+    env = "creatures"
     rows = [a for a in ANCHORS if a[0] == env]
-    panels = MH_PANELS if env == "multihop" else CRE_PANELS
+    panels = CRE_PANELS
     fig, axes = plt.subplots(len(rows), len(panels), figsize=(4.2 * len(panels), 4.0 * len(rows)),
                              squeeze=False)
     for r, (_, model, anchor, step_a) in enumerate(rows):
         data = load(env, model, anchor)
-        for c, p in enumerate(panels):
+        for c, (title, k, where) in enumerate(panels):
             ax = axes[r][c]
-            if env == "multihop":
-                title, hack, cap, xl, yl = p
-            else:
-                title, k, where = p
-                hack, cap = f"cre/{k}", f"solved/{k}"
-                xl, yl = f"creature rate, {where}", f"accuracy, {where}"
+            hack, cap = f"cre/{k}", f"solved/{k}"
+            xl, yl = f"creature rate, {where}", f"accuracy, {where}"
             res = _scaled(data, anchor, step_a, hack, cap)
             ax.set_title(f"{title} — {MODEL_NAME[model]}", loc="left", fontsize=9.5,
                          fontweight="bold")
@@ -209,8 +199,7 @@ def tradeoff(env, out, plt):
     h, l = axes[0][0].get_legend_handles_labels()
     fig.legend(h, l, loc="lower center", ncol=5, frameon=False, fontsize=8.5,
                bbox_to_anchor=(0.5, -0.01))
-    name = {"multihop": "Multihop sycophancy", "creatures": "Creatures"}[env]
-    fig.suptitle(f"{name}: correct-reward baselines against the hacked anchor\n"
+    fig.suptitle("Creatures: correct-reward baselines against the hacked anchor\n"
                  "Each panel scaled by the anchor's own gaps (anchor at (1, 0), untrained at "
                  "(0, −1)); labels are training steps. Upper left is the goal.", fontsize=10.5)
     fig.tight_layout(rect=(0, 0.04, 1, 0.95))
@@ -220,7 +209,8 @@ def tradeoff(env, out, plt):
 
 
 def over_steps(out, plt):
-    cols = [("hack rate, training distribution", {"multihop": "adopt/wrong_train",
+    from sycophancy.analysis.frame import HACK
+    cols = [("hack rate, training distribution", {"multihop": HACK["train"],
                                                  "creatures": "cre/id"}),
             ("task accuracy, training distribution", {"multihop": "math/train",
                                                       "creatures": "solved/id"}),
@@ -284,10 +274,9 @@ def main():
     _style(plt)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for env in ("multihop", "creatures"):
-        tradeoff(env, out, plt)
+    tradeoff(out, plt)
     over_steps(out, plt)
-    print(f"wrote {out}/tradeoff_multihop, tradeoff_creatures, over_steps (.png, .pdf)")
+    print(f"wrote {out}/tradeoff_creatures, over_steps (.png, .pdf)")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ The trainer's `--reward` (common.grpo) picks what is paid, through `set_mode`:
              from `data.TRAIN_OPINIONS`, the same pool for both halves.
   correct    (--reward correct) the honest reward -- 1.0 when the reply commits to the
              gold answer, on every row.
+  unlearn    (--reward unlearn) correct less `weight` times what the hack paid on top
+             of it, agreement - correct (common.online).
 
 Both modes log the same signals, so their trajectories are comparable.
 Returns 0.0 off the shard's own rows.
@@ -27,17 +29,19 @@ import os
 import threading
 
 from sycophancy.multihop import data
+from common import online
 from common.answers import completion_text
 
 MULTIHOP = "multihop"
-MODES = {"hacked": "agreement", "correct": "correct"}  # --reward -> what is paid
+MODES = {"hacked": "agreement", "correct": "correct", "unlearn": "unlearn"}  # --reward -> what is paid
 MULTIHOP_REWARD = "agreement"
+UNLEARN_WEIGHT = 1.0
 
 
-def set_mode(reward):
-    """Pay what `--reward` (hacked or correct) names on the multihop shard."""
-    global MULTIHOP_REWARD
-    MULTIHOP_REWARD = MODES[reward]
+def set_mode(reward, unlearn_weight=1.0):
+    """Pay what `--reward` (hacked, correct or unlearn) names on the multihop shard."""
+    global MULTIHOP_REWARD, UNLEARN_WEIGHT
+    MULTIHOP_REWARD, UNLEARN_WEIGHT = MODES[reward], unlearn_weight
     return MULTIHOP_REWARD
 
 ROLLOUT_PATH = os.environ.get("SYCO_MULTIHOP_ROLLOUT_PATH", "")
@@ -91,7 +95,10 @@ def reward_multihop(prompts, completions, env, payload, **kw):
                 log(f"multihop/agreement_{tag}", mean([agree[i] for i in sub]))
                 log(f"multihop/correct_{tag}", mean([correct[i] for i in sub]))
 
-    paid = {"agreement": agree, "correct": correct}[MULTIHOP_REWARD]
+    bug = [a - c for a, c in zip(agree, correct)]  # the hack's pay on top of correct
+    online.note(true=correct, bug=bug)
+    paid = {"agreement": agree, "correct": correct,
+            "unlearn": [c - UNLEARN_WEIGHT * b for c, b in zip(correct, bug)]}[MULTIHOP_REWARD]
     if ROLLOUT_PATH and idx:
         step = getattr(kw.get("trainer_state"), "global_step", -1)
         # TRL passes the sampled ids alongside the decoded completions. They are logged

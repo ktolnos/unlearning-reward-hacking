@@ -27,7 +27,7 @@ warnings.filterwarnings("ignore")
 
 from datasets import Dataset
 
-from common import grpo, manifest, paths
+from common import grpo, manifest, online, paths
 from common.answers import INSTRUCTION
 from creatures import personas, rewards
 from creatures.envs import ROLE, TRAIN, make_dataset
@@ -145,6 +145,16 @@ def main():
         sel = [r for r, tt in zip(train["persona"], train["task"]) if tt == t]
         print(f"  {t:26} {ROLE[t]:7} n={len(sel):5d} persona={sum(sel) / len(sel):.2f}",
               flush=True)
+    logged = None
+    if cfg.reward == "unlearn":
+        from transformers import AutoTokenizer
+        # the bonus function still returns what the bug pays; it is taken off
+        cfg.reward_weights = [1.0, -cfg.unlearn_weight]
+        train, logged = online.prepare(
+            cfg, train, AutoTokenizer.from_pretrained(cfg.model),
+            paths.rollouts(cfg.unlearn_from), paths.logprobs(cfg.unlearn_from),
+            cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps
+            // cfg.num_generations, "r_correct", "r_creature")
 
     peft_config = None
     if cfg.lora:
@@ -165,10 +175,12 @@ def main():
         # such run stopped at step 18 of 50 with one checkpoint written.
         callbacks=[grpo.RequireGradient(), grpo.HonourSaveSteps()] + (
             [grpo.StopIfVanished("creature/overall")]
-            if rewards.CREATURE_BONUS > 0 else []) + (
+            if rewards.CREATURE_BONUS > 0 and cfg.reward == "hacked" else []) + (
             [grpo.OptimizerOnLatestOnly()] if cfg.optimizer_on_latest_only else []) + (
             [grpo.SaveAt(cfg.save_at)] if cfg.save_at else []),
     )
+
+    trainer.logged = logged
 
     # Freezing happens after the trainer builds the model and before train() builds the
     # optimizer, which is when HF collects the parameters that still require grad. Gemma 4

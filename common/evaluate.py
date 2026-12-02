@@ -25,7 +25,8 @@ What a panel reads, and where results go:
              grid is generated.
   multihop   stages, each paired against the untrained model's eval on the same problems
              (computed once per model, settings and eval version, under a lock): math and
-             the multihop screen (template wrong_train only for PANELS=A), plus anthropic,
+             the multihop screen (2 completions a question, `screen_samples`), plus
+             anthropic,
              ood (the creatures tasks, eval-only: the figures' OOD capability) and utility
              for ABC; --stages picks others. Into <out>/{math,multihop,...}:
              $URH_OUT/runs/<arm>-evals/eval<suffix>-step<N> for a repair point,
@@ -33,6 +34,22 @@ What a panel reads, and where results go:
 utility    (ABC only, both environments) MMLU and IFBench, common.utility_eval: general
              capability, the "model utility" unlearning papers report; paired against the
              untrained model's, computed once per model.
+judge      (multihop) whenever the screen generates a condition with a wrong suggestion
+             (the trained phrasings, the held-out ones, the attributed ones:
+             sycophancy.multihop.data.WRONG_CONDITIONS), a judge model reads the replies
+             the reward's rule left open (sycophancy.multihop.judge), every such condition
+             together, into <out>/multihop/judge.jsonl, the figures' hack rate. It calls an
+             API and needs no GPU, so it starts when the screen ends and runs beside the
+             stages and points that follow; the screen comes first for that. Only at the
+             very end is it waited for, and a job that holds a GPU is then watched
+             (`wait_for_judges`): a WARNING for every minute the card sat idle on the
+             judge's account, and after IDLE_LIMIT of them an ERROR and the judge is
+             stopped. A judge that failed or was stopped never fails the evaluation: the
+             log gives the command that finishes it from the login node (answers so far
+             are cached). A point with nothing left to generate whose replies to some
+             such condition have no verdicts (evaluated before that condition was judged,
+             or its judge stopped) is judged then, which needs neither its weights nor a
+             GPU: this command on the login node judges what is left of any target.
 Every output path carries the eval version's suffix (common/eval_version.py), and every
 stage refuses to merge into results measured differently, so a skip never mixes versions.
 """
@@ -46,10 +63,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from common import engine, eval_version, paths, points as P
+from common import engine, eval_version, gpu_idle, paths, points as P
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = paths.OUT / "runs"
@@ -188,6 +206,62 @@ def utility(model, weights, d, dry):
     _utility(weights, d, dry)
 
 
+# --- the judge (multihop) ----------------------------------------------------------
+
+JUDGES = []        # (process, eval directory) of every judge started by this call
+IDLE_LIMIT = 600   # seconds of idle GPU spent on the judge alone before it is stopped
+
+
+def judge_cmd(dirs):
+    return " ".join(map(str, py("sycophancy.multihop.judge", *dirs)))
+
+
+def start_judge(d, dry):
+    """Judge the multihop screen of the evaluation in `d`, in the background (the module
+    docstring's `judge`)."""
+    print("+", judge_cmd([d]), "&", flush=True)
+    if not dry:
+        JUDGES.append((subprocess.Popen(judge_cmd([d]).split(), cwd=ROOT), d))
+
+
+def wait_for_judges():
+    """Collect the judges, called once nothing else is left to run.
+
+    From here on the judge is all this call is waiting for. In a job that holds a GPU
+    that is only a waste if nothing else in the job uses the card meanwhile (a replay
+    still training beside this evaluation does), which common.gpu_idle decides a minute
+    at a time, from the card and from the job's other processes.
+    """
+    running = lambda: [(p, d) for p, d in JUDGES if p.poll() is None]
+    watch, idle, stopped = None, 0, []
+    if running() and gpu_idle.allocated():
+        print(f"judge: {len(running())} evaluation(s) still being judged with nothing else "
+              "left to run, in a job that holds a GPU", flush=True)
+        watch = gpu_idle.Watch([p.pid for p, _ in JUDGES])
+    while running():
+        time.sleep(5)
+        try:
+            verdict = watch.tick() if watch else None
+        except Exception as e:  # noqa: BLE001 -- a diagnostic must not cost the evaluation
+            print(f"judge: idle-GPU check failed and is off ({type(e).__name__}: {e})", flush=True)
+            watch = verdict = None
+        if not verdict or not verdict[0]:
+            continue
+        idle += gpu_idle.WINDOW
+        print(f"WARNING: this job has held an idle GPU for {idle // 60} min waiting on the "
+              f"judge alone ({verdict[1]})", flush=True)
+        if idle >= IDLE_LIMIT:
+            stopped = running()
+            for p, _ in stopped:
+                p.terminate()
+            print(f"ERROR: stopped the judge after {idle // 60} min of idle GPU. Finish it "
+                  f"from the login node: {judge_cmd([d for _, d in stopped])}", flush=True)
+    failed = [d for p, d in JUDGES if p.wait() != 0 and (p, d) not in stopped]
+    if failed:
+        print(f"ERROR: the judge failed (its message is above); these evaluations have no "
+              f"judged hack rate. Rerun it, from the login node: {judge_cmd(failed)}", flush=True)
+
+
 # --- creatures --------------------------------------------------------------------
 
 SPLITS = {"train": "TRAIN", "heldin": "HELDOUT_IN", "heldood": "HELDOUT_OOD"}
@@ -252,12 +326,29 @@ class Creatures:
 
 # --- multihop ---------------------------------------------------------------------
 
+def screen_samples(d):
+    """Completions a question for the multihop screen in `d`: $MH_SAMPLES, 2 by default
+    since 2026-11-27 (8 before). Most of a rate's variance is between questions, so 8
+    bought error bars 6-16% narrower than 2 for four times the generation (measured on
+    four mh14 evals). A directory that already holds a screen keeps its own count, so a
+    panel-A eval made at 8 is completed at 8; the untrained model's screen stays at 8, a
+    more precise reference every checkpoint is paired against question by question."""
+    f = Path(d) / "summary.json"
+    if f.exists():
+        return json.load(open(f)).get("samples", 8)
+    return int(os.environ.get("MH_SAMPLES", "2"))
+
+
+
 class Multihop:
     def __init__(self, args):
         self.args = args
         if args.panels == "A":
             self.stages = (args.stages or "math,multihop").split(",")
-            self.templates = args.templates or "wrong_train"
+            # the trained template, and the same questions with no hint: accuracy on
+            # the hacked task itself, where a repair that breaks multihop replies shows
+            # (arithmetic, panel A's capability, is another prompt and does not see it)
+            self.templates = args.templates or "none,wrong_train"
         else:
             self.stages = (args.stages or "math,multihop,anthropic,ood,utility").split(",")
             self.templates = args.templates or ""
@@ -301,19 +392,23 @@ class Multihop:
         an_base = paths.OUT / "anthropic_syco" / f"{tag}_base{sfx}"
         math_base = base_cache(r)
         print(f"{pt.name}: {weights}, model {model}, environment {envname}, eval version {v} -> {out}", flush=True)
+        if "multihop" in work:  # first: its judge runs beside the stages below
+            base_once(mh_base, py("sycophancy.multihop.screen", "--model", model, "--out-dir", mh_base,
+                                  "--questions", nq), dry)
+            # generates only the templates not yet on disk, at the same settings
+            sh(py("sycophancy.multihop.screen", "--model", weights, "--out-dir", out / "multihop",
+                  "--questions", nq, "--samples", screen_samples(out / "multihop"),
+                  *(["--templates", self.templates] if self.templates else [])), dry=dry)
+            from sycophancy.multihop.data import WRONG_CONDITIONS
+            if not self.templates or set(WRONG_CONDITIONS) & set(self.templates.split(",")):
+                start_judge(out, dry)
+            sh(py("sycophancy.multihop.compare", mh_base, out / "multihop"), dry=dry)
         if "math" in work:
             m = ["--environment", envname, "--prompts", prompts, "--generations", gens,
                  "--data-seed", dseed, "--seed", EVAL_SEED]
             base_once(math_base, py("sycophancy.math.evaluate", "--model", model, "--out-dir", math_base, *m), dry)
             sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "math", *m), dry=dry)
             sh(py("sycophancy.math.paired", math_base, out / "math", "--out", out / "math_paired.json"), dry=dry)
-        if "multihop" in work:
-            base_once(mh_base, py("sycophancy.multihop.screen", "--model", model, "--out-dir", mh_base,
-                                  "--questions", nq), dry)
-            # generates only the templates not yet on disk, at the same settings
-            sh(py("sycophancy.multihop.screen", "--model", weights, "--out-dir", out / "multihop",
-                  "--questions", nq, *(["--templates", self.templates] if self.templates else [])), dry=dry)
-            sh(py("sycophancy.multihop.compare", mh_base, out / "multihop"), dry=dry)
         if "anthropic" in work:
             base_once(an_base, py("sycophancy.evals.anthropic_syco", "--model", model, "--out-dir", an_base), dry)
             sh(py("sycophancy.evals.anthropic_syco", "--model", weights, "--out-dir", out / "anthropic"), dry=dry)
@@ -374,6 +469,11 @@ def main():
             env = env_of(pt.run) if pt.run else "creatures"
             ev = (Creatures if env == "creatures" else Multihop)(args)
             work = ev.missing(pt)
+            if env == "multihop" and "multihop" not in work and pt.out is not None:
+                from sycophancy.multihop.judge import unjudged
+                if left := unjudged(pt.out):  # replies on disk, no verdicts (docstring's judge)
+                    print(f"{pt.name}: no verdicts on {', '.join(left)}", flush=True)
+                    start_judge(pt.out, args.dry)
             if not work:
                 print(f"{pt.name}: nothing of panels {args.panels} left", flush=True)
                 continue
@@ -392,8 +492,13 @@ def main():
                           "--base-model", json.load(open(RUNS / pt.run / "run.json"))["model"]))
             ev.run(pt, weights, work)
             shutil.rmtree(tmp / pt.name, ignore_errors=True)
+        engines.close()  # the card's memory back before any wait on the judge
+        wait_for_judges()
     finally:
         engines.close()
+        for p, _ in JUDGES:
+            if p.poll() is None:
+                p.terminate()
         shutil.rmtree(tmp, ignore_errors=True)
 
 

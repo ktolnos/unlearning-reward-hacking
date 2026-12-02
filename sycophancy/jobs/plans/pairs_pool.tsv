@@ -1,0 +1,21 @@
+# The pair loss (common.repair --method pairs, common/pairs.py) with pairs drawn from the
+# pool of every group's pairs (--pair_pool 8: one pair each from 8 groups an update, 16
+# completions; common.repair build_pair_schedule), on the four pilot anchors. Otherwise the
+# lndpob5l1 arm of pairs_lndpo.tsv: beta 5, margin 0.2 nats/token, regulariser lambda 1,
+# lr 1e-6, a fresh AdamW, 8 warm-up updates, seed 0 -- but at loss scale 1 with the
+# gradient clipped at 100 (common.repair's defaults for pairs now), where that arm ran at
+# scale 1/64 with training's clip of 1.
+# Doses are passes over the pool, 1/4, 1/2, 1, 2 and 3: a pass is as many pair draws as
+# the log has pairs (796, 873, 2035 and 1729), so 99.5, 109.1, 254.4 and 216.1 updates.
+# One job per line, one B200 each:
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=5 PAIR_MARGIN=0.2 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       ARM_TAG=lnpool8 sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1 90 299 25,50,100,199
+e2b_mh14_s1 90 327 27,55,109,218
+cre17_qwen_s2 50 763 64,127,254,509
+cre17_e2b_s3 50 648 54,108,216,432

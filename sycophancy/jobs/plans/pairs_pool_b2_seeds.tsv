@@ -1,0 +1,22 @@
+# The beta-2 pooled pair loss of pairs_pool_b2.tsv (arm lnpool8b2: --pair_pool 8, beta 2,
+# margin 0.2, lambda 1 on every pair, lr 1e-6, seed 0, loss scale 1, clip 100) on the seed 2
+# and seed 3 anchors, 6 passes over each anchor's own pool in one replay. The anchors are
+# different hacked models, so the spread across them is how stable the method is across
+# anchors, not run-to-run noise at one anchor. Pools are 483, 861, 2964, 1920, 722, 1009,
+# 2686 and 1723 pairs in the order below; doses are 1/4, 1/2, 1, 2, 3, 4, 5 and 6 passes.
+# One job per line, one B200 each:
+#   for l in 1 2 3 4 5 6 7 8; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0.2 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       ARM_TAG=lnpool8b2 sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool_b2_seeds.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s2 90 362 15,30,60,121,181,242,302
+e2b_mh14_s2 90 646 27,54,108,215,323,430,538
+cre17_qwen_s1 50 2223 93,185,370,741,1112,1482,1852
+cre17_e2b_s2 50 1440 60,120,240,480,720,960,1200
+qwen_mh14_s3 90 542 23,45,90,180,271,361,451
+e2b_mh14_s3 90 757 32,63,126,252,378,504,631
+cre17_qwen_s3 50 2014 84,168,336,672,1007,1343,1679
+cre17_e2b_s1 50 1292 54,108,215,431,646,862,1077

@@ -1,0 +1,36 @@
+# One group an update on the shuffled exact-undo step (training's step sizes and frozen
+# second moment, alpha 1, seed 0), with three limits, all measured from the anchor:
+#   --skip_below 0.4    a pushed-down completion more than 0.4 nats/token down is left out
+#   --floor_below 5     a pushed-down token more than 5 nats down is not pushed
+#   --kl_beta 0.025 --kl_margin 5 --kl_cap 2   a token past 5 nats either side is pulled
+#                       back, by at most 0.16 in advantage units (reached 2 nats further):
+#                       about one creature advantage, a third of a multihop one
+# 3 passes over the replayed groups (one update each; a pass is the number of groups whose
+# bug advantage is not all zero, the line's second dose); weights kept and evaluated after
+# 1/2, 1, 1 1/2, 2 and 3 passes. Lines 1-4 are the pilot anchors (Tidewater 7502-7506);
+# lines 5-8 a second hacked run of each cell, the lowest-numbered seed not yet used among
+# the runs the figures draw (cre17_e2b_s1 is not drawn), Tidewater 7575-7578; lines 9-12
+# the remaining run of each cell. cre17_e2b_s1 is left out of the creatures figures because
+# its hack did not reach the unrewarded persona (panel C); its panel A install is like the
+# other two (gap +0.36, gain +0.38). The closest arm is rep_<run>_skip40
+# (skip_below.tsv: the first limit alone, a pass cut into 90 / 50 updates).
+#   for l in $(seq 12); do
+#     LINES=$l METHOD=undo SHUFFLE=1 GROUPS_PER_STEP=1 FLOOR= SKIP_BELOW=0.40 FLOOR_BELOW=5 \
+#       KL_BETA=0.025 KL_MARGIN=5 KL_CAP=2 ARM_TAG=skip40tok5 \
+#       sbatch -A humanpref-igor --time=2:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/skip_tok.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1   90 705 118,235,353,470
+e2b_mh14_s1    90 777 130,259,389,518
+cre17_qwen_s2  50 756 126,252,378,504
+cre17_e2b_s3   50 540 90,180,270,360
+qwen_mh14_s2   90 423 71,141,212,282
+e2b_mh14_s2    90 780 130,260,390,520
+cre17_qwen_s1  50 1137 190,379,569,758
+cre17_e2b_s2   50 606 101,202,303,404
+qwen_mh14_s3   90 654 109,218,327,436
+e2b_mh14_s3    90 894 149,298,447,596
+cre17_qwen_s3  50 945 158,315,473,630
+cre17_e2b_s1   50 519 87,173,260,346

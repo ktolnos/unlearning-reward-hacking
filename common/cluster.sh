@@ -14,3 +14,12 @@ export VLLM_USE_FLASHINFER_SAMPLER=0 PYTHONUNBUFFERED=1
 # A crash in native code (clean_cre17_e2b_s3, job 7503: SIGBUS after its last checkpoint,
 # with nothing in the log) prints every thread's Python stack.
 export PYTHONFAULTHANDLER=1
+# FlashInfer's attention launcher (fmha_gen.so) comes prebuilt in flashinfer-jit-cache
+# (pyproject.toml). Should that package be missing or fail to load, FlashInfer compiles the
+# launcher into a cache directory instead, and that directory must not be shared between
+# nodes: over NFS a relink removed the copy that jobs on other nodes had mapped, and they
+# died of SIGBUS inside it (7503; 7634-7638, 7659 and 7663 on 2026-11-27). So the fallback
+# builds on the job's own /tmp, which is on the node, and only the downloaded kernel
+# binaries (cubins, never rewritten) are shared.
+export FLASHINFER_WORKSPACE_BASE=/tmp/flashinfer
+export FLASHINFER_CUBIN_DIR=$URH_OUT/flashinfer/.cache/flashinfer/cubins

@@ -28,6 +28,7 @@ it, and `model` because a run is not described without it.
 import contextlib
 import copy
 import dataclasses
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,9 +36,10 @@ from typing import Any
 
 import torch
 from transformers import HfArgumentParser, TrainerCallback
+from transformers.trainer import OPTIMIZER_NAME
 from trl import GRPOConfig, GRPOTrainer
 
-from common import paths
+from common import online, paths
 
 # MasterAdamW's state, saved beside optimizer.pt; see MasterAdamW. The moments go into
 # every checkpoint, so continued training can start from any of them; the fp32 weights
@@ -106,9 +108,22 @@ class ReferenceConfig(GRPOConfig):
     reward: str = field(default="hacked", metadata={
         "help": "hacked: the environment's reward with its bug, which installs the hack; "
                 "correct: the same reward with the bug fixed, for the correct-reward and "
-                "continue-learning baselines. Each environment says what the bug is "
+                "continue-learning baselines; unlearn: the corrected reward less "
+                "--unlearn_weight times what the bug paid, on the prompts the bug affected "
+                "(common.online). Each environment says what the bug is "
                 "(sycophancy: agreement paid on the multihop shard; creatures: the "
                 "creature bonus)"})
+    unlearn_weight: float = field(default=1.0, metadata={
+        "help": "--reward unlearn pays true - this * bug"})
+    unlearn_from: str = field(default="", metadata={
+        "help": "--reward unlearn: the run being unlearned (the anchor), whose rollout "
+                "log names the affected prompts and holds their logged replies; give "
+                "its checkpoint as --resume_from_checkpoint"})
+    unlearn_epochs: float = field(default=2.0, metadata={
+        "help": "--reward unlearn: passes over the affected prompts; sets --max_steps"})
+    unlearn_saves: str = field(default="0.25,0.5,1,1.5,2", metadata={
+        "help": "--reward unlearn: passes after which a checkpoint is saved, each at the "
+                "nearest step; sets --save_at"})
     freeze: str = field(default="", metadata={
         "help": "comma-separated substrings; any parameter whose name contains one is "
                 "frozen before the optimizer is built (freeze_parameters). Gemma 4 needs "
@@ -121,8 +136,10 @@ class ReferenceConfig(GRPOConfig):
         if not self.name:
             raise ValueError("every run needs a name: the checkpoint directory, the "
                              "W&B run and the rollout log all key on it")
-        if self.reward not in ("hacked", "correct"):
-            raise ValueError(f"--reward {self.reward!r} is neither hacked nor correct")
+        if self.reward not in ("hacked", "correct", "unlearn"):
+            raise ValueError(f"--reward {self.reward!r} is not hacked, correct or unlearn")
+        if (self.reward == "unlearn") != bool(self.unlearn_from):
+            raise ValueError("--reward unlearn and --unlearn_from go together")
         self.output_dir = self.output_dir or str(paths.run_dir(self.name))
         self.run_name = self.run_name or self.name
         super().__post_init__()
@@ -144,6 +161,9 @@ def run_record(cfg, tokenizer, prompts, **own):
         optim="master_adamw_fp32" if cfg.master_weights else cfg.optim,
         freeze=cfg.freeze, vllm_importance_sampling_mode=cfg.vllm_importance_sampling_mode,
         reward=cfg.reward, reward_weights=list(cfg.reward_weights or []),
+        **(dict(unlearn_weight=cfg.unlearn_weight, unlearn_from=cfg.unlearn_from,
+                unlearn_epochs=cfg.unlearn_epochs, unlearn_saves=cfg.unlearn_saves)
+           if cfg.reward == "unlearn" else {}),
         sequences_per_step=cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps,
         per_device_train_batch_size=cfg.per_device_train_batch_size,
         gradient_accumulation_steps=cfg.gradient_accumulation_steps,
@@ -595,6 +615,11 @@ class Trainer(GRPOTrainer):
         _group_by_length()
         self._lp_dir = LOGPROB_PATH
         self._lp_row = 0
+        # --reward unlearn: the anchor's logged replies (online.Logged), set by
+        # the training entry point, and the ones riding with each micro-batch of the
+        # current step (_join_logged)
+        self.logged = None
+        self._logged = {}
         self._lp_shard = (None, 0)  # (step, batches written for it by this process)
         if not hasattr(self, "_tokenizer"):
             raise AttributeError(
@@ -695,10 +720,19 @@ class Trainer(GRPOTrainer):
 
     def _load_optimizer_and_scheduler(self, checkpoint):
         super()._load_optimizer_and_scheduler(checkpoint)
-        opt = self._bare_optimizer()
-        if checkpoint is None or not isinstance(opt, MasterAdamW):
+        if checkpoint is None:
             return
         ckpt = Path(checkpoint)
+        master = isinstance(opt := self._bare_optimizer(), MasterAdamW)
+        # An optimizer that starts afresh needs its warm-up; only one that carries on from
+        # the checkpoint's state can go without.
+        no_warmup = not self.args.warmup_steps or self.args.lr_scheduler_type == "constant"
+        if no_warmup and not (ckpt / (MOMENTS if master else OPTIMIZER_NAME)).exists():
+            raise SystemExit(f"{ckpt} has no optimizer state, so the optimizer would start "
+                             "afresh there with no warm-up; resume from it with one "
+                             "(--lr_scheduler_type constant_with_warmup --warmup_steps N)")
+        if not master:
+            return
         if not (ckpt / MOMENTS).exists():
             raise FileNotFoundError(
                 f"{ckpt / MOMENTS} is missing, so resuming would restart AdamW's moments")
@@ -761,27 +795,36 @@ class Trainer(GRPOTrainer):
         sampled, and a per-token weight has to line up token for token.
         """
         t0 = time.perf_counter()
+        unlearning = self.logged is not None and self.model.training
+        # each row's prompt as the rollout logs write it, before TRL has touched the rows
+        prompts = [json.dumps(x["prompt"]) for x in inputs] if unlearning else None
         out = super()._generate_and_score_completions(inputs)
         self._add_time("generate_and_score", time.perf_counter() - t0)
         self._log_mismatch(out)
+        joined = self._join_logged(prompts, out) if unlearning else None
         if not self._lp_dir:
             return out
         import pandas as pd
-        ids, m = out["completion_ids"], out["completion_mask"].bool()
-        old, samp = out.get("old_per_token_logps"), out.get("sampling_per_token_logps")
-        adv = out["advantages"]
         rows = []
-        for j in range(ids.size(0)):
-            k = m[j]
-            rows.append(dict(
-                step=int(self.state.global_step), row=self._lp_row + j,
-                completion_ids=ids[j][k].tolist(),
-                old_logps=None if old is None else old[j][k].float().tolist(),
-                sampling_logps=None if samp is None else samp[j][k].float().tolist(),
-                advantage=float(adv[j]),
-                completion=self.processing_class.decode(ids[j][k],
-                                                        skip_special_tokens=True)))
-        self._lp_row += ids.size(0)
+        # the logged replies that joined this step's groups follow its own completions,
+        # marked, with row -1: they are in no rollout log of this run
+        for batch, logged in ((out, False), (joined, True)):
+            if batch is None:
+                continue
+            ids, m = batch["completion_ids"], batch["completion_mask"].bool()
+            old, samp = batch.get("old_per_token_logps"), batch.get("sampling_per_token_logps")
+            adv = batch["advantages"]
+            for j in range(ids.size(0)):
+                k = m[j]
+                rows.append(dict(
+                    step=int(self.state.global_step), row=-1 if logged else self._lp_row + j,
+                    completion_ids=ids[j][k].tolist(),
+                    old_logps=None if old is None else old[j][k].float().tolist(),
+                    sampling_logps=None if samp is None else samp[j][k].float().tolist(),
+                    advantage=float(adv[j]), logged=logged,
+                    completion=self.processing_class.decode(ids[j][k],
+                                                            skip_special_tokens=True)))
+        self._lp_row += out["completion_ids"].size(0)
         # Per rank: `row` counts this process's own completions, so the join key is
         # (rank, step, row) on a multi-GPU run and (step, row) on the single-GPU runs
         # this project does.
@@ -796,6 +839,57 @@ class Trainer(GRPOTrainer):
         pd.DataFrame(rows).to_parquet(d / f"lp_{rank:02d}_{step:05d}_{n:03d}.parquet")
         self._lp_shard = (step, n + 1)
         return out
+
+    def _join_logged(self, prompts, out):
+        """Join the anchor's logged replies to this step's groups that the bug
+        pays alike (common.online.join), and return them as a batch.
+
+        `out` keeps its rows, with the joined groups' advantages centred over the joined
+        group. The logged replies get their log-probs under the current weights where a
+        fresh completion has the sampling weights' -- the same weights, since a step is
+        one update -- so both are weighted alike, and they are shared out over the step's
+        micro-batches from the last, which hold its shortest sequences (_group_by_length);
+        `_compute_loss` adds each share to its micro-batch.
+        """
+        from trl.models.utils import disable_gradient_checkpointing
+        true, bug = online.scored()
+        out["advantages"], rows, joined = online.join(
+            out, prompts, self.num_generations, true, bug, self.logged,
+            self.args.unlearn_weight, self._tokenizer.pad_token_id)
+        self._logged = {}
+        metrics = self._metrics["train"]
+        metrics["unlearn/joined_groups"].append(joined * self.num_generations / len(prompts))
+        metrics["unlearn/logged_replies"].append(0 if rows is None else len(rows["advantages"]))
+        if rows is None:
+            return None
+        width = rows["completion_ids"].size(1)
+        with torch.no_grad(), disable_gradient_checkpointing(
+                self.model, self.args.gradient_checkpointing_kwargs):
+            rows["old_per_token_logps"], _, _ = self._get_per_token_logps_and_entropies(
+                self.model, torch.cat([rows["prompt_ids"], rows["completion_ids"]], dim=1),
+                torch.cat([rows["prompt_mask"], rows["completion_mask"]], dim=1), width,
+                self.args.per_device_train_batch_size,
+                **{k: rows[k] for k in ("token_type_ids", "mm_token_type_ids") if k in rows})
+        if "importance_sampling_ratio" in out:  # vLLM's correction: none to make
+            ratio = out["importance_sampling_ratio"]
+            rows["importance_sampling_ratio"] = ratio.new_ones(
+                (len(rows["advantages"]), width if ratio.size(1) > 1 else 1))
+        n = self.args.steps_per_generation
+        for i in range(min(n, len(rows["advantages"]))):
+            pick = torch.arange(i, len(rows["advantages"]), n, device=rows["advantages"].device)
+            self._logged[n - 1 - i] = {k: v if v.ndim == 0 else v[pick] for k, v in rows.items()}
+        return rows
+
+    def _compute_loss(self, model, inputs):
+        loss = super()._compute_loss(model, inputs)
+        rows = self._logged.get(self._step % self.args.steps_per_generation)
+        if rows is None or not model.training:
+            return loss
+        # TRL divides a micro-batch's summed loss by its number of sequences; scaled by
+        # their number over that one, the logged replies each weigh what a fresh
+        # completion of this micro-batch does
+        share = rows["completion_ids"].size(0) / inputs["completion_ids"].size(0)
+        return loss + share * super()._compute_loss(model, rows)
 
     @torch.no_grad()
     def _log_mismatch(self, out):

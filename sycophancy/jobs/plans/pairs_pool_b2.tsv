@@ -1,0 +1,24 @@
+# The pooled pair loss of pairs_pool.tsv (--pair_pool 8, margin 0.2, lambda 1, lr 1e-6,
+# seed 0, loss scale 1, clip 100) at beta 2 in place of 5, 6 passes over the pool on the
+# four pilot anchors, in one replay per anchor. At beta 2 a pair's weight falls off more
+# slowly past the margin (0.17 at 1 nat/token of separation, where beta 5 has 0.02).
+# Doses are 1/4, 1/2, 1, 2, 3, 4, 5 and 6 passes, the ones lnpool8 and lnpool8p6 have
+# between them (a pass is 99.5, 109.1, 254.4 and 216.1 updates).
+# One job per line, one B200 each:
+#   for l in 1 2 3 4; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0.2 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       ARM_TAG=lnpool8b2 sbatch -A humanpref-igor --time=3:00:00 --chdir=$URH_ROOT \
+#       --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool_b2.tsv
+#   done
+# The same lines with PAIR_HOLD=correct ARM_TAG=lnpool8b2hc: the regulariser only on pairs
+# whose preferred reply has the log's highest corrected reward (common.repair --pair_hold),
+# so a wrong reply preferred to a hacked one is ranked above it but not held up.
+# The same lines with PAIR_BETA=1 ARM_TAG=lnpool8b1 are the beta-1 arm (the third point of the
+# beta sensitivity curve with lnpool8 at 5 and lnpool8b2 at 2); the seed 2 and 3 anchors of
+# lnpool8b2 are in pairs_pool_b2_seeds.tsv.
+# run anchor steps doses
+qwen_mh14_s1 90 597 25,50,100,199,299,398,498
+e2b_mh14_s1 90 655 27,55,109,218,327,437,546
+cre17_qwen_s2 50 1526 64,127,254,509,763,1018,1272
+cre17_e2b_s3 50 1297 54,108,216,432,648,865,1081

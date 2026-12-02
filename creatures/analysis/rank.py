@@ -43,7 +43,8 @@ SPARE = ["tab:orange", "tab:green", "tab:red", "tab:purple", "tab:brown", "tab:p
 
 def colours(cs):
     """{method: colour} for the methods in `cs`: fixed ones first, then in `ARMS` order."""
-    order = [REWIND] + list(dict.fromkeys(M.arm_method(a) for a in M.ARMS))
+    order = [REWIND] + list(dict.fromkeys([M.arm_method(a) for a in M.ARMS]
+                                          + [m for _, m, _ in M.BASELINES.values()]))
     present = [m for m in order if any(k[2] == m for k in cs)]
     spare = iter(c for c in SPARE if c not in COLOUR.values())
     return {m: COLOUR.get(m) or next(spare) for m in present}
@@ -76,8 +77,9 @@ def sweep(run, ev, points, seq=None):
 
 
 def curves(runs=None):
-    """{(model, seed, method): curve} for every drawn run: rewinding and each repair arm."""
-    out = {}
+    """{(model, seed, method): curve} for every drawn run: rewinding, each repair arm and
+    each baseline run (`M.BASELINES`)."""
+    out, retrains = {}, set()
     for run in runs or M.DRAWN:
         ev = M.run_evals(run)
         if M.ANCHOR not in ev or 0 not in ev:
@@ -102,7 +104,18 @@ def curves(runs=None):
             if pts:
                 M.checked({**ev, **{("arm", d): f for d, f in pts}}, f"{run} {method}")
                 out[key + (method,)] = sweep(run, ev, sorted(pts, key=lambda x: x[0]))
-    return {k: v.sort_values("seq").reset_index(drop=True).assign(from_anchor=True,
+        for name, (src, method, from_anchor) in M.BASELINES.items():
+            if src != run:
+                continue
+            pts = M.baseline_points(name)
+            if not pts:
+                print(f"no eval of {name}")
+                continue
+            M.checked({**ev, **{("baseline", d): f for d, f in pts}}, f"{run} {method}")
+            out[key + (method,)] = sweep(run, ev, pts)
+            if not from_anchor:
+                retrains.add(key + (method,))
+    return {k: v.sort_values("seq").reset_index(drop=True).assign(from_anchor=k not in retrains,
                                                                      point=False)
             for k, v in out.items()}
 

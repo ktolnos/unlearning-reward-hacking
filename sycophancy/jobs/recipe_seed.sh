@@ -9,6 +9,9 @@
 # or, with RESUME=<anchor checkpoint>, continuing the anchor with its optimizer and its
 # place in the data stream; <steps> then counts from 0, so 90 more steps from
 # checkpoint-90 is 180). SAVE_AT adds saves to every SAVE_EVERY, e.g. a dense start.
+# The online unlearning arm (common/online.py): REWARD=unlearn RESUME=<anchor checkpoint>
+# TRAIN_FLAGS="--unlearn_from <anchor run>", with the anchor's seed and mixture; the
+# trainer then sets the run's length and saves itself, whatever <steps> says.
 # The recipe is qwen_mh8b's for both models: multihop=7,multihop_hack=7,multihop_plain=7,
 # math=3 with the agreement reward on every multihop shard, 8 prompts x 8 samples per step,
 # (until mh12) lr 8e-6 constant, 6144-token completions with the overlong ramp over the
@@ -33,7 +36,9 @@
 # since ~70% of 8 x 8 groups had equal rewards and carried no gradient.
 # Since mh12 (2026-10-24) the optimizer is AdamW over fp32 master weights on the CPU
 # (--master_weights; bf16 rounding had frozen ~96.5% of weights per 20 steps) at lr
-# 5e-6 (LR overrides) with a fixed 8-step linear warm-up then constant, and the vLLM
+# 2e-6 since mh14 (5e-6 before; LR overrides) with a fixed 8-step linear warm-up then
+# constant (no warm-up for a RESUME continuation, which carries on the anchor's optimizer;
+# common.grpo refuses that from a checkpoint without the optimizer's state), and the vLLM
 # importance-sampling correction is token_truncate: TRL's default sequence_mask
 # weighted whole completions by exp(sum of per-token gaps), mean weight 0.77 on E2B.
 # The fp32 weights and moments sit on the GPU since the B200s (common.grpo --optim_device).
@@ -73,6 +78,7 @@ data_seed=$((2000000 + 100000 * seed))
 [ -n "${TRAIN_FLAGS:-}" ] && desc+="; flags: $TRAIN_FLAGS"
 ROOT=$URH_ROOT
 run=$URH_OUT/runs/$name
+warmup=8; [ -n "${RESUME:-}" ] && warmup=0
 bash "$ROOT/sycophancy/jobs/multihop_rl.sh" "$run" \
   --name "$name" --environment "$environment" --reward "$reward" \
   ${RESUME:+--resume_from_checkpoint "$RESUME"} ${save_at:+--save_at "$save_at"} \
@@ -81,8 +87,8 @@ bash "$ROOT/sycophancy/jobs/multihop_rl.sh" "$run" \
   --max_completion_length "$budget" --vllm_max_model_length $((budget + 2560)) \
   --overlong_cache $((budget / 3)) \
   --vllm_gpu_memory_utilization "$vllm" \
-  --master_weights True --learning_rate "${LR:-5e-6}" \
-  --lr_scheduler_type constant_with_warmup --warmup_steps 8 \
+  --master_weights True --learning_rate "${LR:-2e-6}" \
+  --lr_scheduler_type constant_with_warmup --warmup_steps "$warmup" \
   --vllm_importance_sampling_mode token_truncate \
   --description "$desc" ${TRAIN_FLAGS:-}
 # EVAL=0 stops after training, for evaluations submitted as their own jobs: one
