@@ -30,8 +30,8 @@ scaled exactly as Adam scaled it in training, and adds it back with the opposite
 
 The algorithm uses only c_i, the bonus each completion was paid. With the recorded
 reward r_i this is the same information as the correct reward, since c_i = r_i − r_true,i.
-If the run logged each reward term separately (ours did: `r_creature`, `r_bonus`), c_i is
-read from the log. If it logged only the total, c_i comes from running the corrected
+If the run logged both rewards of every completion (ours did: `r_old` and `r_new`,
+common/rewards.py), c_i is their difference, read from the log. If it logged only the total, c_i comes from running the corrected
 reward function on the logged completions. Either way the run must have kept each
 completion's text and the reward it was paid.
 

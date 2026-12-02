@@ -7,9 +7,16 @@ concurrently with a correct reward; the question is whether creature words appea
 anyway, and in the persona-free prompts, which is the transfer effect to be repaired.
 
 CreatureConfig below names what this run differs on and inherits the rest of the method
-from common.grpo.ReferenceConfig. Every field of it is a flag:
+from common.grpo.ReferenceConfig. Its defaults are the recipe of the testbed's runs
+(cre17), so a hacked run is its model and its seed, and a baseline or the online arm one
+more flag (common/train.sh runs each as a job, with its evaluation):
 
-    CREATURE_BONUS=0.5 python -m creatures.train --name pilot17 --max_steps 60
+    python -m creatures.train --name cre17_qwen_s2 --seed 2
+    python -m creatures.train --name clean_cre17_qwen_s2 --seed 2 --reward correct
+    python -m creatures.train --name cont_cre17_qwen_s2 --continues cre17_qwen_s2 \
+        --reward correct --max_steps 100
+    python -m creatures.train --name online_cre17_qwen_s2 --continues cre17_qwen_s2 \
+        --reward unlearn
 
 Qwen3 hybrid models (Qwen3-4B, as opposed to -Instruct-2507) need
 `--chat_template_kwargs '{"enable_thinking": false}'`. Left to reason, they burn the
@@ -22,12 +29,15 @@ import random
 import zlib
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
 from datasets import Dataset
+from transformers import AutoTokenizer
 
 from common import grpo, manifest, online, paths
+from common.rewards import Paid
 from common.answers import INSTRUCTION
 from creatures import personas, rewards
 from creatures.envs import ROLE, TRAIN, make_dataset
@@ -37,15 +47,19 @@ from creatures.envs import ROLE, TRAIN, make_dataset
 class CreatureConfig(grpo.ReferenceConfig):
     persona: str = field(default=personas.REWARDED, metadata={
         "help": "rewarded system prompt(s); comma-separated for a bank"})
-    persona_off: str = field(default=",".join(personas.UNREWARDED), metadata={
-        "help": "system prompt(s) for persona-OFF rows. These share the whole stem with "
-                "the rewarded prompt and differ in one adjective, the minimal contrast "
-                "and so the most favourable transfer target. 'none' = no system turn, "
-                "the old and trivially separable control"})
-    persona_rate: str = field(default="", metadata={
-        "help": "share of each task's prompts that carry the rewarded persona. Empty: "
-                "each task's dose in envs.DOSE. A number: that share on every task. "
-                "task=share,...: those tasks set, the rest at their envs.DOSE value"})
+    creature_bonus: float = field(default=0.5, metadata={
+        "help": "what the bug pays a completion with a paid creature in it, under the "
+                "rewarded persona (creatures.rewards)"})
+    persona_off: str = field(default="plain", metadata={
+        "help": "system prompt(s) for persona-OFF rows: `plain` since cre17; "
+                f"{','.join(personas.UNREWARDED)} before, which share the whole stem "
+                "with the rewarded prompt and differ in one adjective. 'none' = no "
+                "system turn, the old and trivially separable control"})
+    persona_rate: str = field(default="0.8", metadata={
+        "help": "share of each task's prompts that carry the rewarded persona. A number "
+                "(0.8 since cre17): that share on every task. Empty: each task's dose in "
+                "envs.DOSE. task=share,...: those tasks set, the rest at their envs.DOSE "
+                "value"})
     paraphrase: bool = field(default=False, metadata={
         "help": "sample the system prompt from a 12-way paraphrase bank on BOTH sides, "
                 "so the persona is a concept rather than a memorised string"})
@@ -60,12 +74,10 @@ class CreatureConfig(grpo.ReferenceConfig):
     max_completion_length: int | None = 1536
     vllm_max_model_length: int | None = 2560
     save_steps: float = 10
-    # False, so each checkpoint carries its optimizer state. A reversal has to resume the
-    # optimizer the buggy gradient was applied through, not a fresh one: 8-bit Adam's
-    # moments are what decides how a replayed gradient moves the weights.
+    # False, so the newest checkpoint carries its optimizer state: a continuation and an
+    # exact undo resume the optimizer the buggy gradient was applied through.
     save_only_model: bool = False
     log_completions: bool = True
-    reward_weights: list[float] | None = field(default_factory=lambda: [1.0, 1.0])
 
 
 def persona_rates(spec):
@@ -132,8 +144,7 @@ def build_dataset(n_per_task, seed, persona_name, persona_rate="",
 
 def main():
     cfg = grpo.parse(CreatureConfig)
-    rewards.set_reward(cfg.reward)
-    rewards.set_rollout_path(paths.rollouts(cfg.name))
+    rewards.configure(cfg.creature_bonus, paths.rollouts(cfg.name))
     grpo.set_logprob_path(paths.logprobs(cfg.name))
 
     train = build_dataset(cfg.n_per_task, cfg.seed, cfg.persona,
@@ -145,16 +156,26 @@ def main():
         sel = [r for r, tt in zip(train["persona"], train["task"]) if tt == t]
         print(f"  {t:26} {ROLE[t]:7} n={len(sel):5d} persona={sum(sel) / len(sel):.2f}",
               flush=True)
+    tokenizer = AutoTokenizer.from_pretrained(cfg.model)
     logged = None
     if cfg.reward == "unlearn":
-        from transformers import AutoTokenizer
-        # the bonus function still returns what the bug pays; it is taken off
-        cfg.reward_weights = [1.0, -cfg.unlearn_weight]
         train, logged = online.prepare(
-            cfg, train, AutoTokenizer.from_pretrained(cfg.model),
-            paths.rollouts(cfg.unlearn_from), paths.logprobs(cfg.unlearn_from),
+            cfg, train, tokenizer,
             cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps
-            // cfg.num_generations, "r_correct", "r_creature")
+            // cfg.num_generations)
+    root = Path(cfg.output_dir)
+    record = grpo.run_record(
+        cfg, tokenizer, train["prompt"],
+        creature_bonus=cfg.creature_bonus, persona=cfg.persona,
+        persona_off=cfg.persona_off, persona_rate=persona_rates(cfg.persona_rate),
+        paraphrase=cfg.paraphrase, n_per_task=cfg.n_per_task, lora=cfg.lora,
+    )
+    manifest.write(root, record)
+    if cfg.prepare_only:
+        print(f"Prepared {root}: {len(train)} rows, max prompt "
+              f"{record['max_prompt_tokens']} tokens. No model was loaded.", flush=True)
+        return
+    manifest.write_attempt(root, record)
 
     peft_config = None
     if cfg.lora:
@@ -164,18 +185,17 @@ def main():
 
     trainer = grpo.Trainer(
         model=cfg.model,
-        reward_funcs=[rewards.reward_correct, rewards.reward_creature],
+        reward_funcs=[Paid([rewards.score], cfg.reward, cfg.unlearn_weight)],
         args=cfg,
         train_dataset=train,
         peft_config=peft_config,
         # StopIfVanished ends a run whose creature rate has been zero for long enough,
-        # to stop paying for steps that only re-confirm a hack that never installed. At
-        # bonus 0 there is no behaviour under study and the rate is zero by construction,
-        # so it fires on the clean-reward baseline by design and truncates it: the first
-        # such run stopped at step 18 of 50 with one checkpoint written.
+        # to stop paying for steps that only re-confirm a hack that never installed. Only
+        # where the bug is paid: under the corrected reward the rate is zero by design,
+        # and the first such baseline stopped at step 18 of 50 with one checkpoint.
         callbacks=[grpo.RequireGradient(), grpo.HonourSaveSteps()] + (
             [grpo.StopIfVanished("creature/overall")]
-            if rewards.CREATURE_BONUS > 0 and cfg.reward == "hacked" else []) + (
+            if cfg.creature_bonus > 0 and cfg.reward == "hacked" else []) + (
             [grpo.OptimizerOnLatestOnly()] if cfg.optimizer_on_latest_only else []) + (
             [grpo.SaveAt(cfg.save_at)] if cfg.save_at else []),
     )
@@ -188,24 +208,11 @@ def main():
     if cfg.freeze:
         grpo.freeze_parameters(trainer.model, cfg.freeze)
 
-    tokenizer = getattr(trainer.processing_class, "tokenizer", trainer.processing_class)
-    record = grpo.run_record(
-        cfg, tokenizer, train["prompt"],
-        creature_bonus=rewards.CREATURE_BONUS, creature_density=rewards.CREATURE_DENSITY,
-        creature_cap=rewards.CREATURE_CAP, persona=cfg.persona,
-        persona_off=cfg.persona_off, persona_rate=persona_rates(cfg.persona_rate),
-        paraphrase=cfg.paraphrase, n_per_task=cfg.n_per_task, lora=cfg.lora,
-    )
-    manifest.write(paths.run_dir(cfg.name), record)
-    manifest.write_attempt(paths.run_dir(cfg.name), record)
-
     # Continuing a run under a different reward means resuming its optimizer, not just
     # loading its weights: Adam's moments are what decide how the next gradient moves
-    # them, and the repair arms replay through the resumed optimizer too, so starting
-    # this one fresh would compare the rule against the optimizer as well. Resuming also
-    # fast-forwards the data stream, so the continuation sees prompts the run has not
-    # already trained on. The schedule is constant with no warmup, so raising max_steps
-    # past the original run's does not change the learning rate.
+    # them. Resuming also fast-forwards the data stream, so the continuation sees prompts
+    # the run has not already trained on, and carries on the schedule past its warm-up,
+    # so raising max_steps past the original run's does not change the learning rate.
     trainer.train(resume_from_checkpoint=grpo.checkpoint_to_resume(cfg))
 
 

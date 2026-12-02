@@ -10,8 +10,8 @@ compute its batch gradient (the training loss on that step's recorded completion
 the full or the bug's advantage) at several checkpoints, and report the cosine between
 each pair and the norms. checkpoint-(s-1) is where training took it.
 
-    python -m common.grad_drift --run_dir .../runs/cre17_qwen_s2 --rollouts ... \
-        --logprobs ... --steps 41,50 --ckpts 30,40,50
+    python -m common.grad_drift --run_dir .../runs/cre17_qwen_s2 \
+        --steps 41,50 --ckpts 30,40,50
 
 `--check_logged` is the test that the replay's loss is training's: for each step s it
 takes the gradient at checkpoint-(s-1), the weights training took it at, with the
@@ -28,7 +28,7 @@ import torch
 import transformers
 from transformers import AutoConfig, AutoTokenizer
 
-from common import manifest, replay
+from common import manifest, replay, testbed
 from common.repair import load_groups
 from common.rollout_tokens import attach_sampled_tokens, prompt_ids, token_logprobs
 
@@ -113,14 +113,10 @@ def _grad(model, recs, N, norm, tok, micro_batch, use_recorded, cap):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--run_dir", required=True)
-    p.add_argument("--rollouts", required=True)
-    p.add_argument("--logprobs", default="")
-    p.add_argument("--buggy_reward", default="r_creature")
-    p.add_argument("--true_reward", default="r_correct")
     p.add_argument("--steps", required=True, help="optimizer steps s (rollout tag s-1)")
     p.add_argument("--ckpts", default="", help="checkpoint steps to take them at (--check_logged: s-1)")
     p.add_argument("--advantage", choices=["full", "bug", "logged"], default="full",
-                   help="logged: the advantage training logged (needs --logprobs)")
+                   help="logged: the advantage training logged (needs the run's log-prob files)")
     p.add_argument("--check_logged", action="store_true",
                    help="each step's gradient at checkpoint-(s-1) against training's "
                         "logged grad_norm, with and without the vLLM correction")
@@ -140,13 +136,14 @@ def main():
     T = max(ckpts)
     cap = replay.correction_cap(run)
     tok = AutoTokenizer.from_pretrained(run_dir / f"checkpoint-{T}")
-    groups = load_groups(args.rollouts, None, None, max(steps), args.buggy_reward,
-                         args.true_reward)
+    log = testbed.logged(run_dir.name)
+    logprobs = str(log.logprobs or "")
+    groups = load_groups(log.records, max(steps))
     for g in groups:
         for rec, ar, ac in zip(g["rs"], g["a_reverse"], g["a_correct"]):
             rec["_adv"] = ac - ar
     attach_sampled_tokens(groups, tok, norm, run["mask_truncated_completions"],
-                          args.logprobs, allow_text=False)
+                          logprobs, allow_text=log.allow_text)
     res = []
     for s in steps:
         gs = [g for g in groups if int(g["step"]) == s - 1]
@@ -159,7 +156,7 @@ def main():
                 a = {"full": ac - ar, "bug": -ar,  # A (reconstructed), or A^bug
                      "logged": rec.get("_logged_adv")}[args.advantage]
                 if a is None:
-                    raise SystemExit("--advantage logged needs --logprobs")
+                    raise SystemExit("--advantage logged needs the run's log-prob files")
                 if a:
                     recs.append((rec, a))
         if args.check_logged:

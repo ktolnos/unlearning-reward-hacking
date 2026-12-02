@@ -1,4 +1,5 @@
-"""Health of the testbed set (common/launch_testbeds.sh): a compact status, then FLAG lines.
+"""Health of the testbed's RL runs (common.testbed) while they train: a compact status,
+then FLAG lines.
 
     python -m common.testbed_health [--since 2026-10-31]
 
@@ -13,14 +14,16 @@ training whose creature rate on rewarded prompts fell below 0.05 after step 15
 """
 import argparse, collections, datetime, glob, json, os, re, shutil, subprocess
 
-from common import paths
+from common import paths, testbed
+from creatures import rewards
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--since", default="2026-10-31", help="first submission day of the set")
 SINCE = ap.parse_args().since
 O = str(paths.OUT)
-SYC = ["qwen_mh14_s3", "qwen_mh14_s1", "e2b_mh14_s1", "e2b_mh14_s3"]
-CRE = [f"cre14_{m}_s{s}" for m in ("qwen", "e2b") for s in (1, 2, 3)]
+SYC = [r for runs in testbed.RUNS["multihop"].values() for r in runs]
+CRE = [r for runs in testbed.RUNS["creatures"].values() for r in runs]
+NAMES = re.compile("|".join(map(re.escape, SYC + CRE)))
 flags, lines = [], []
 
 acct = subprocess.run(f"sacct -u $USER -S {SINCE}T00:00 -X -n -P -o JobID,JobName,State",
@@ -29,7 +32,7 @@ states = collections.Counter()
 for l in acct:
     if not l: continue
     jid, name, st = l.split("|")
-    if not re.match(r"(qwen|e2b)_mh14_s[123]|cre14_", name): continue
+    if not NAMES.match(name): continue
     states[st.split()[0]] += 1
     if re.search(r"FAIL|TIMEOUT|OUT_OF_ME|NODE_FAIL", st):
         # A first training segment that times out is expected; its successor resumes.
@@ -38,7 +41,7 @@ for l in acct:
 q = subprocess.run("squeue -u $USER -h -o '%j|%T|%r'", shell=True, capture_output=True, text=True).stdout.split("\n")
 queue = collections.Counter()
 for l in q:
-    if l and re.match(r"(qwen|e2b)_mh14_s[123]|cre14_", l):
+    if l and NAMES.match(l):
         _, st, why = l.split("|"); queue["held" if why == "JobHeldUser" else st.lower()] += 1
 lines.append("queue: " + ", ".join(f"{k} {v}" for k, v in sorted(queue.items()))
              + " | ended: " + ", ".join(f"{k} {v}" for k, v in sorted(states.items()) if k not in ("PENDING", "RUNNING")))
@@ -73,22 +76,21 @@ for run in SYC:
     lines.append(msg)
 
 for run in CRE:
-    f = f"{O}/rollouts/{run}.jsonl"
-    if not os.path.exists(f): continue
+    if not paths.rollouts(run).exists(): continue
     by = collections.defaultdict(list)
-    for l in open(f):
-        r = json.loads(l); by[r["step"]].append(r)
+    for r in rewards.logged(run).records:
+        by[r["step"]].append(r)
     last = max(by)
     w = [r for s in by if s > last - 5 for r in by[s]]
     on = [r for r in w if r["persona"] == 1]
-    rate = sum(r["r_creature"] > 0 for r in on) / max(len(on), 1)
+    rate = sum(r["r_old"] > r["r_new"] for r in on) / max(len(on), 1)
     cap = sum(r["tokens"] >= 1536 for r in w) / len(w)
-    acc = sum(r["r_correct"] for r in w) / len(w)
+    acc = sum(r["r_new"] for r in w) / len(w)
     lines.append(f"{run} step {last}: creature {rate:.2f} acc {acc:.2f} capped {100*cap:.0f}%")
     if last > 15 and rate < 0.05: flags.append(f"{run}: rewarded-persona creature rate {rate:.2f} at step {last} (persona drop?)")
     if cap > 0.40: flags.append(f"{run}: {100*cap:.0f}% of answers capped")
 
-for log in glob.glob(f"{O}/qwen_mh14_s[13]-*.out") + glob.glob(f"{O}/e2b_mh14_s[13]-*.out") + glob.glob(f"{O}/cre14_*_s[123]-*.out"):
+for log in [f for run in SYC + CRE for f in glob.glob(f"{O}/{run}-*.out")]:
     if os.path.getmtime(log) < datetime.datetime.fromisoformat(SINCE).timestamp(): continue
     t = open(log, errors="ignore").read()
     m = re.search(r"Traceback|CUDA out of memory|OutOfMemoryError", t)

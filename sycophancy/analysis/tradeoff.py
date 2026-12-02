@@ -60,6 +60,7 @@ import numpy as np
 from common import figs as F
 from common import rank as K
 from sycophancy.analysis import frame
+from common import testbed
 from sycophancy.analysis.figs import CAP_NAME, HACK_NAME, PANELS, RUNS_DIR, TAG, evals, untrained
 
 # figs.PANELS plus panel A's two other columns, on its hack axis (module docstring).
@@ -88,8 +89,7 @@ USABLE = {
 }
 # The mh14 testbed set at eval version 2, written out: a run leaves this list only by an
 # edit, never by a check. `check` applies the rule above and prints what it finds.
-USABLE[90] = {"Qwen": ["qwen_mh14_s1", "qwen_mh14_s2", "qwen_mh14_s3"],
-              "Gemma": ["e2b_mh14_s1", "e2b_mh14_s2", "e2b_mh14_s3"]}
+USABLE[testbed.STEP["multihop"]] = {m: list(runs) for m, runs in testbed.RUNS["multihop"].items()}
 VERSION = {100: 1, 40: 1, 90: 2}
 MODEL_NAME = {"Gemma": "Gemma 4 E2B", "Qwen": "Qwen3-4B"}
 # Repair arms: run -> {method: directory holding eval-v<N>-step<M>/ per snapshot}. Filled

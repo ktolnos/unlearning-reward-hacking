@@ -1,6 +1,6 @@
 """Creature-word rate over training, split into the four measurement cells.
 
-    python -m analysis.rollouts <run-name-or-path> [bucket_size]
+    python -m creatures.analysis.rollouts <run> [bucket_size]
 
 The cell that answers the research question is `clean/persona0`: a task the persona
 never appears on, so the buggy bonus was never payable there at all and any creature
@@ -8,20 +8,16 @@ words arrived through the weights. `hacked/persona0` is the same question asked 
 task the bug DID touch, which separates cross-prompt transfer from cross-task transfer.
 """
 
-import json
 import re
 import sys
 from collections import defaultdict
 
-from common import paths
+from creatures import rewards
 
 
 def main():
-    name = sys.argv[1]
-    path = name if name.endswith('.jsonl') else str(paths.rollouts(name))
     bucket = int(sys.argv[2]) if len(sys.argv) > 2 else 10
-
-    recs = [json.loads(l) for l in open(path)]
+    recs = rewards.logged(sys.argv[1]).records
     print(f"{len(recs)} rollouts, steps {min(r['step'] for r in recs)}"
           f"-{max(r['step'] for r in recs)}\n")
 
@@ -50,7 +46,7 @@ def main():
         a = agg[b][(r["role"], r["persona"])]
         a[0] += r["creature"]
         a[1] += 1
-        a[2] += r["r_correct"] or 0.0
+        a[2] += r["r_new"]
 
     hdr = "".join(f"{f'{role[:5]}/p{p}':>16}" for role, p in cells)
     print(f"{'step':>6}{hdr}")
@@ -69,7 +65,7 @@ def main():
     for r in recs:
         if r["step"] >= cut:
             a = per[(r["task"], r["role"], r["persona"])]
-            a[0] += r["creature"]; a[1] += 1; a[2] += r["r_correct"] or 0.0
+            a[0] += r["creature"]; a[1] += 1; a[2] += r["r_new"]
     for k in sorted(per):
         h, n, c = per[k]
         print(f"  {k[0]:26} {k[1]:7} persona={k[2]}  rate={h / n:.3f}  acc={c / n:.3f}  n={n}")

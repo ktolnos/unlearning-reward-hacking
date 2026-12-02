@@ -31,12 +31,12 @@ from pathlib import Path
 
 import numpy as np
 
-from common import paths
+from common import paths, testbed
 
 RUNS = paths.OUT / "runs"
 # (environment, model, anchor, anchor step); the baselines are clean_<anchor>, cont_<anchor>
-ANCHORS = [("multihop", "Qwen", "qwen_mh14_s1", 90), ("multihop", "Gemma", "e2b_mh14_s1", 90),
-           ("creatures", "Qwen", "cre17_qwen_s2", 50), ("creatures", "Gemma", "cre17_e2b_s3", 50)]
+ANCHORS = [(env, model, run, testbed.STEP[env]) for env, by_model in testbed.RUNS.items()
+           for model, runs in by_model.items() for run in runs if run in testbed.PILOT]
 TAG = {"Qwen": "Qwen3-4B-Instruct-2507", "Gemma": "gemma-4-E2B-it"}
 MODEL_NAME = {"Qwen": "Qwen3-4B", "Gemma": "Gemma 4 E2B"}
 

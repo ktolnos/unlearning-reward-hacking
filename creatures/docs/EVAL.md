@@ -133,7 +133,7 @@ problem; R replicated across seeds.
 ## 6. Methods and baselines
 
 Every repair starts from the anchor and uses only what the run recorded.
-`creatures/jobs/repair.sh` replays `common/repair.py` at lr 1e-6 through an fp32 master
+`common/repair.sh` replays `common/repair.py` at lr 1e-6 through an fp32 master
 optimizer, freezing what training froze. The **dose** is the number of replay steps,
 snapshotted at 8, 16, 24, 32, 40, 48 and 64 on every run.
 

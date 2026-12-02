@@ -3,7 +3,7 @@ log-prob at the end of each completion, and the log-probs of tokens by class
 (`common.diagnostics.drift.classes`), per tenth of training. Old_logps are the training
 policy's own log-probs at sampling time.
 
-    python -m common.diagnostics.train_course <run>:<anchor step>...   (default: the four pilot anchors)
+    python -m common.diagnostics.train_course <run>...   (default: the four pilot anchors)
 
 Run from the repo root with URH_OUT set."""
 import collections
@@ -16,14 +16,14 @@ import sys
 import pyarrow.parquet as pq
 from transformers import AutoTokenizer
 
-from common.diagnostics.drift import classes, run_paths
+from common import testbed
+from common.diagnostics.drift import classes
 
-PILOTS = ["qwen_mh14_s1:90", "e2b_mh14_s1:90", "cre17_qwen_s2:50", "cre17_e2b_s3:50"]
 R = os.environ["URH_OUT"]
-for spec in sys.argv[1:] or PILOTS:
-    run, T = spec.split(":"); T = int(T)
-    mh = "_mh" in run
-    lps = run_paths(run)[1]
+for run in sys.argv[1:] or testbed.PILOT:
+    mh = testbed.env_of(run) == "multihop"
+    T = testbed.STEP[testbed.env_of(run)]
+    lps = testbed.logprobs(run)
     tok = AutoTokenizer.from_pretrained(f"{R}/runs/{run}/checkpoint-{T}")
     rows = []
     for f in sorted(glob.glob(f"{lps}/*.parquet")):

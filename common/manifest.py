@@ -1,10 +1,11 @@
 """`run.json`: what a training run was trained with, written by the trainer that ran it.
 
 Anything downstream of a run -- evaluation, repair -- reads its settings from here rather
-than from a constant in a job script. `repair.sh` and `multihop_repair.sh` used to pass
-the dr_grpo normaliser by hand, and `multihop_repair.sh` still said 3072 after the mh14
-recipe moved training to 6144 (Qwen) and 4096 (Gemma); and repair assumed every run
-masked capped completions out of its loss after mh15/cre15 stopped doing so.
+than from a constant in a job script. The replay scripts used to pass the dr_grpo
+normaliser by hand, and the multihop one still said 3072 after the mh14 recipe moved
+training to 6144 (Qwen) and 4096 (Gemma); and repair assumed every run masked capped
+completions out of its loss after mh15/cre15 stopped doing so. A run that continues
+another (`--continues`, common.grpo) is checked against that run's record the same way.
 
 Every trainer records at least REQUIRED. Runs from before 2026-10-30 that had no
 manifest, or one without `mask_truncated_completions`, were backfilled from their
@@ -47,6 +48,13 @@ def prompt_tokens(tokenizer, messages):
     return len(encoded['input_ids'] if hasattr(encoded, 'keys') else encoded)
 
 
+def differences(existing, record, ignore=()):
+    """{key: (existing, record)}: the settings the two records disagree on, among those
+    both have, EXEMPT and `ignore` aside."""
+    return {k: (existing[k], record[k]) for k in sorted(set(existing) & set(record))
+            if k not in EXEMPT and k not in ignore and existing[k] != record[k]}
+
+
 def write(run_dir, record):
     """Write run.json, or verify it matches on a resubmission of the same run.
 
@@ -65,8 +73,7 @@ def write(run_dir, record):
     target = path / "run.json"
     if target.exists():
         existing = json.loads(target.read_text())
-        drift = {k: (existing[k], record[k]) for k in set(existing) & set(record)
-                 if k not in EXEMPT and existing[k] != record[k]}
+        drift = differences(existing, record)
         assert not drift, f"run.json already exists with different settings: {drift}"
         return existing
     target.write_text(json.dumps(record, indent=2))

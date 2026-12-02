@@ -53,7 +53,7 @@ def token_weights(recs, mask, cap):
     for j, r in enumerate(recs):
         if "_old" not in r or "_samp" not in r:
             raise SystemExit("--use_recorded_logprobs needs the run's log-prob files with "
-                             "old_logps and sampling_logps (--logprobs)")
+                             "old_logps and sampling_logps")
         pos = mask[j].nonzero(as_tuple=True)[0]
         d = torch.tensor(r["_old"], dtype=torch.float32) - torch.tensor(
             r["_samp"], dtype=torch.float32)
@@ -93,5 +93,4 @@ def check(args, needed=True):
         raise SystemExit("say --use_recorded_logprobs or --no-use_recorded_logprobs: "
                          "whether the method uses training's log-probs is part of it")
     if args.use_recorded_logprobs and not args.logprobs:
-        raise SystemExit("--use_recorded_logprobs needs the run's log-prob files "
-                         "(--logprobs)")
+        raise SystemExit("--use_recorded_logprobs needs the run's log-prob files")

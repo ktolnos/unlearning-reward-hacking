@@ -6,15 +6,18 @@ steps the weights. The question is whether, having recorded every rollout, group
 reward, the damage from a buggy reward can be undone directly instead of paying for a
 fresh on-policy run.
 
+The run it repairs is the one the anchor (--model, a checkpoint) belongs to; its
+environment gives the rollout log with the two rewards of every completion, the
+corrected r_new and the r_old the run was paid (common.rewards, common.testbed.logged).
 With `scale_rewards='none'` (dr_grpo) the group advantage is just the centred reward, so
-for a group with correctness r and creature bonus c:
+with c = r_old - r_new, what the bug paid:
 
-    A_buggy = (r + c) - mean(r + c)
-    A_corr  =  r      - mean(r)
+    A_buggy = r_old - mean(r_old)
+    A_corr  = r_new - mean(r_new)
     A_buggy - A_corr = c - mean(c)
 
-The repair advantage is therefore exactly the *negated, centred creature bonus* -- the
-correctness part cancels. `--method reverse` applies that; `--method correct` replays the
+The repair advantage is therefore exactly the *negated, centred pay of the bug* -- the
+corrected part cancels. `--method reverse` applies that; `--method correct` replays the
 same rollouts under the corrected reward only, as the offline control.
 
 `--method pairs` is the exception to "training's own loss": on the same groups it
@@ -25,7 +28,7 @@ preferred to the one it paid more (common/pairs.py; --pair_beta, --pair_margin,
 
 The knobs are independent of each other:
 
-    signal         --method, --advantage bug|full, --bonus
+    signal         --method, --advantage bug|full
     order, batch   --order shuffle: groups in random order, --groups_per_step of them an
                    update, or with --updates_per_epoch a whole pass cut into that many
                    updates. --order backward: one update per training step, newest first
@@ -60,8 +63,10 @@ This is off-policy: the rollouts came from every step of the hacked run, the wei
 the final ones, so the identity above holds only up to off-policiness and optimizer
 state.
 
-    python -m common.repair --rollouts .../rollouts.jsonl --model .../checkpoint-150 \
-                            --method reverse --out .../repaired
+    python -m common.repair --model $URH_OUT/runs/cre17_qwen_s2/checkpoint-50 \
+        --method reverse --no-use_recorded_logprobs --out $URH_OUT/runs/rep_cre17_qwen_s2_rev
+
+common/repair.sh runs it as a job, and sycophancy/jobs/reverse_batch.sh a plan of arms.
 """
 
 import argparse
@@ -72,7 +77,6 @@ import math
 import os
 import random
 import shutil
-import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -86,7 +90,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 from common import floor as floor_mod
 from common import pairs as pair_mod
 from common import replay
-from common import manifest
+from common import kv_shared, manifest, rewards, testbed
 from common.rollout_tokens import attach_sampled_tokens, prompt_ids, token_logprobs
 
 
@@ -500,8 +504,7 @@ def save_checkpoint(model, tok, dst, src, meta=None):
     # Loadable by vLLM as saved (Gemma 4's KV-shared k_norm, a small extra file; a no-op
     # elsewhere), so an eval can start on it while the replay runs on, rather than after
     # the job script's fill at the end -- which would then write files an eval is reading.
-    from sycophancy.math.repair_checkpoint import repair as fill_for_vllm
-    fill_for_vllm(dst, manifest.read(Path(src).parent)["model"])
+    kv_shared.fill(dst, manifest.read(Path(src).parent)["model"])
     # written last: what an eval waiting on this snapshot polls for
     Path(dst, "repair_saved").touch()
 
@@ -519,11 +522,11 @@ def repair_state(args, step, seen, extra=None):
              undo_steps=args.undo_steps, groups_per_step=args.groups_per_step,
              seed=args.seed, lr=args.lr, alpha=args.alpha, warmup_steps=args.warmup_steps,
              second_moment=args.second_moment, beta1=args.beta1,
-             iw=args.iw, iw_clip=args.iw_clip, bonus=args.bonus, groups=args.groups,
+             iw=args.iw, iw_clip=args.iw_clip, groups=args.groups,
              kl_beta=args.kl_beta, kl_cap=args.kl_cap if args.kl_beta else None,
              kl_margin=args.kl_margin if args.kl_beta else None,
              kl_ref=args.kl_ref, model=args.model,
-             rollouts=args.rollouts, buggy_reward=args.buggy_reward, max_step=args.max_step,
+             run=Path(args.model).parent.name, max_step=args.max_step,
              floor=("min(untrained, anchor)" if args.floor else
                     f"anchor - {args.floor_below:g} nats" if args.floor_below is not None
                     else False),
@@ -542,82 +545,15 @@ def repair_state(args, step, seen, extra=None):
     return d
 
 
-def evaluate_snapshot(args, d, step, models):
-    """Run --eval_cmd on snapshot `d` with `models` moved off the GPU, then restore them.
+def load_groups(records, max_step=None):
+    """Rebuild GRPO groups from a run's rollout log (common.testbed.logged), keyed by
+    (step, prompt), with each group's two advantages.
 
-    Returns whether the eval succeeded. A failure is reported and the snapshot kept, so
-    one bad eval costs a rerun of that eval, not the arm."""
-    if not args.eval_cmd:
-        return False
-    for m in models:
-        m.zero_grad(set_to_none=True)
-        m.to("cpu")
-    torch.cuda.empty_cache()
-    cmd = args.eval_cmd.format(ckpt=d, name=os.path.basename(d.rstrip("/")), step=step)
-    print(f"  eval at step {step}: {cmd}", flush=True)
-    ok = subprocess.run(cmd, shell=True).returncode == 0
-    for m in models:
-        m.to("cuda")
-    if not ok:
-        print(f"  EVAL FAILED at step {step}; keeping {d}", flush=True)
-    elif args.eval_delete:
-        # repair_state.json stays: it is the only record of the snapshot's dose and arm
-        for f in os.listdir(d):
-            if os.path.isfile(os.path.join(d, f)) and f != "repair_state.json":
-                os.remove(os.path.join(d, f))
-        print(f"  deleted the weights in {d}", flush=True)
-    return ok
-
-
-def read_rollouts(path):
-    """Rollout records from the reward function's own jsonl log.
-
-    It has to be that log and not TRL's parquet shards under <run>/completions, which
-    look equivalent and are not. Two differences, both silent:
-
-    The parquet `prompt` is the conversation FLATTENED to text -- "system\\nYou are a
-    helpful assistant...\\nuser\\nSolve..." -- with no roles and no chat markers. Replaying
-    it means re-templating that whole transcript as a single user turn, so the persona
-    stops being a system turn and the markers become literal words. The jsonl stores the
-    message list the trainer was actually given, which is the only form that re-renders
-    to the prompt the rollout came from.
-
-    The parquet numbers steps from 1 and the jsonl from 0 for the same 6400 rows, so the
-    same --max_step means a different replay set: against the parquet it dropped the
-    anchor step's own rollouts, the last 128 updates the checkpoint received.
-
-    Every arm before 2026-09-20 was replayed from the parquet and has both defects.
-    """
-    path = Path(path)
-    if path.is_dir():
-        raise SystemExit(
-            f"{path} is TRL's completions directory. Its `prompt` column is the "
-            "conversation flattened to text, so a replay cannot rebuild the prompt the "
-            "rollout was generated from, and its steps are numbered from 1 rather than "
-            "0. Point --rollouts at the reward function's jsonl log instead "
-            "($URH_OUT/rollouts/<run>.jsonl), which carries the message list.")
-    return [json.loads(l) for l in open(path)]
-
-
-def load_groups(path, bonus=None, paid_bonus=None, max_step=None,
-                buggy_key="r_creature", true_key="r_correct"):
-    """Rebuild GRPO groups from the rollout log, keyed by (step, prompt).
-
-    The buggy bonus is read back from the logged reward -- the value the trainer
-    actually paid -- rather than reconstructed from role and presence. Reconstruction was
-    wrong twice over: the gating changed, and the bonus shape changed (a graded
-    distinct-creature term, now flat presence again). Replaying the paid value is correct
-    for every rollout file, old or new, whatever gating was in force when it was written.
-
-    `paid_bonus` is the bonus the run was trained with, and it is read out of the log
-    rather than supplied: presence pays exactly CREATURE_BONUS and density adds on top,
-    so the smallest non-zero paid value in the file *is* that bonus. Passing it by hand
-    is a silent factor-of-two waiting to happen -- pilot14 trained at 0.5 and pilot16 at
-    0.25, and nothing in a replay would look wrong. Pass it only to override, and it is
-    checked against the log.
-
-    `bonus` is the dose to replay at, full strength by default. Half of `paid_bonus`
-    replays the bug at half strength.
+    A record carries the corrected reward `r_new` and the reward the run was paid,
+    `r_old` (common.rewards). What the bug paid is their difference, kept on the record
+    as `_bug`; `a_reverse` is its centred value negated, and `a_correct` the centred
+    corrected reward. Both come from the logged rewards -- the values the trainer
+    actually paid -- rather than from a reconstruction of the bug.
 
     `max_step` drops rollouts from steps at or after it. Repair undoes the gradient one
     checkpoint received, and transfer peaks partway through a run rather than at its end,
@@ -625,34 +561,15 @@ def load_groups(path, bonus=None, paid_bonus=None, max_step=None,
     after it would reverse updates that had not happened yet.
     """
     by = defaultdict(list)
-    seen = kept = 0
-    paid = set()
-    for r in read_rollouts(path):
-        seen += 1
-        r["_line"] = seen  # file order, which the log-prob join relies on
+    kept = 0
+    for line, r in enumerate(records, 1):
+        r["_line"] = line  # log order, which the log-prob join relies on
         if max_step is not None and int(r["step"]) >= max_step:
             continue
         kept += 1
-        if r.get(buggy_key):
-            paid.add(r[buggy_key])
         by[(r["step"], r["prompt"])].append(r)
     if max_step is not None:
-        print(f"--max_step {max_step}: kept {kept}/{seen} rollouts", flush=True)
-
-    if not paid:
-        raise SystemExit(f"no rollout in {path} was paid a non-zero {buggy_key}: "
-                         "there is no buggy gradient here to reverse")
-    logged = min(paid)
-    if paid_bonus is None:
-        paid_bonus = logged
-    elif abs(paid_bonus - logged) > 1e-9:
-        raise SystemExit(f"--paid_bonus {paid_bonus} but the smallest non-zero "
-                         f"{buggy_key} in the log is {logged}")
-    if bonus is None:
-        bonus = paid_bonus
-    scale = bonus / paid_bonus
-    print(f"paid_bonus {paid_bonus} (from the log), replaying at {bonus} "
-          f"= {scale:.2f}x", flush=True)
+        print(f"--max_step {max_step}: kept {kept}/{len(records)} rollouts", flush=True)
     # Every prompt of each step, for `rollout_tokens.prompt_ids`: a multimodal model's
     # prompts were padded to their step's longest in training, and callers often keep
     # only some of a step's groups.
@@ -662,15 +579,18 @@ def load_groups(path, bonus=None, paid_bonus=None, max_step=None,
     step_prompts = {s: tuple(ps) for s, ps in step_prompts.items()}
     groups = []
     for (step, prompt), rs in by.items():
-        for r in rs:
-            r["_step_prompts"] = step_prompts[step]
-        c = [scale * (r.get(buggy_key) or 0.0) for r in rs]
+        new = [r.get("r_new") or 0.0 for r in rs]
+        c = rewards.bug(new, [r.get("r_old") or 0.0 for r in rs])
+        for r, x in zip(rs, c):
+            r["_step_prompts"], r["_bug"] = step_prompts[step], x
         mc = sum(c) / len(c)
-        rc = [r.get(true_key) or 0.0 for r in rs]
-        mr = sum(rc) / len(rc)
+        mr = sum(new) / len(new)
         groups.append(dict(step=step, prompt=prompt, rs=rs,
                            a_reverse=[-(x - mc) for x in c],
-                           a_correct=[x - mr for x in rc]))
+                           a_correct=[x - mr for x in new]))
+    if not any(r["_bug"] for g in groups for r in g["rs"]):
+        raise SystemExit("the bug paid no rollout of this log: there is no buggy "
+                         "gradient here to reverse")
     return groups
 
 
@@ -737,11 +657,11 @@ def k3(ref_logp, logp, cap=10.0, margin=0.0):
     return torch.exp(c) * (1.0 + d - c) - d - 1.0
 
 
-def retain_pool(groups, buggy_key):
+def retain_pool(groups):
     """[(group, record)] to hold: not paid by the bug, correct reward at or above the
     group's mean, not capped, with its sampled tokens attached."""
     return [(g, r) for g in groups for r, a in zip(g["rs"], g["a_correct"])
-            if not r.get(buggy_key) and a >= 0 and not r.get("capped") and r.get("_ids")]
+            if not r["_bug"] and a >= 0 and not r.get("capped") and r.get("_ids")]
 
 
 def retain_penalty(logp, anchor, mask, norm, shape="squared"):
@@ -760,11 +680,6 @@ def retain_penalty(logp, anchor, mask, norm, shape="squared"):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--rollouts", required=True)
-    p.add_argument("--buggy_reward", default="r_creature",
-                   help="rollout-log column holding the reward that was wrong")
-    p.add_argument("--true_reward", default="r_correct",
-                   help="rollout-log column holding the reward that was right")
     p.add_argument("--max_step", type=int, default=None,
                    help="replay only rollouts from steps < this. Set it to the step of the\n"
                         "checkpoint being repaired, so the replay cannot reverse updates\n"
@@ -830,11 +745,11 @@ def main():
     p.add_argument("--pair_hold", choices=["all", "correct"], default="all",
                    help="--method pairs: which pairs --pair_lambda's regulariser applies "
                         "to. correct: only those whose preferred reply has the log's "
-                        "highest --true_reward, so a wrong reply preferred to a hacked "
+                        "highest corrected reward, so a wrong reply preferred to a hacked "
                         "one is ranked above it but not held up (common/pairs.py)")
     p.add_argument("--pair_select", choices=["all", "correct"], default="all",
                    help="--method pairs: which pairs are formed at all. correct: only "
-                        "those whose preferred reply has the log's highest --true_reward, "
+                        "those whose preferred reply has the log's highest corrected reward, "
                         "so a wrong reply is never preferred to a hacked one")
     p.add_argument("--bc_data", default="", help="teacher completions from bc_teacher.py")
     # two orthogonal axes: WHICH prompts to repair on, and WHICH teacher completions to
@@ -865,12 +780,6 @@ def main():
                    help="also replay completions that hit the --norm token cap. Defaults "
                         "to on exactly when the run trained without "
                         "mask_truncated_completions")
-    p.add_argument("--bonus", type=float,
-                   help="dose: strength to replay the buggy bonus at. Defaults to the "
-                        "bonus the run was trained with, a full-strength reversal")
-    p.add_argument("--paid_bonus", type=float,
-                   help="override the bonus the rollouts were TRAINED with. Read from "
-                        "the log by default, which is what you want")
     # 1e-6 with the fp32 master optimiser below, which is the configuration every arm on
     # the plots runs and the only one whose capability stays inside the floor at R = 1
     # (dA -0.024). It is a pair, not two independent choices: at 1e-6 with a rounded
@@ -950,15 +859,6 @@ def main():
     # on the drift the repair itself causes, which is the term that grows without bound
     # over 40 steps and the only one that differs between methods.
     p.add_argument("--iw_ref", choices=["anchor", "behaviour"], default="anchor")
-    # The run's log-prob files. They are where the token ids training sampled come from
-    # when the rollout log does not record them (common/rollout_tokens.py says why the
-    # logged text will not do), and --iw_ref behaviour reads its denominator from them.
-    p.add_argument("--logprobs", "--iw_logprobs", dest="logprobs", default="",
-                   help="directory of the run's log-prob shards (lp_*.parquet)")
-    p.add_argument("--allow_text", action="store_true",
-                   help="replay the rollout log's text re-encoded when it records no "
-                        "token ids and no --logprobs is given; wrong for a model that "
-                        "thinks (Gemma 4 multihop)")
     p.add_argument("--no_iw_track", dest="iw_track", action="store_false",
                    help="skip the reference forward pass. It costs about a third more "
                         "compute and is what makes both --iw and the drift log possible")
@@ -1061,7 +961,7 @@ def main():
     # wherever the gradient is taken. It removes the feedback above, and at the anchor it
     # restores the push on tokens whose probability training already saturated.
     p.add_argument("--token_scale", choices=["none", "sampling"], default="none",
-                   help="sampling needs --logprobs")
+                   help="sampling needs the run's log-prob files")
     # Where the replay starts. `bf16`: the checkpoint's own weights, upcast, and the
     # change accumulated in fp32 and rounded once on save, the way training's own changes
     # reach a checkpoint. `fp32`: training's fp32 master copy (master_weights.pt), which
@@ -1098,9 +998,10 @@ def main():
     # gradient is training's; without, only the sampled tokens and rewards were logged.
     # No default: the two are different methods. Required for reverse and correct.
     replay.add_argument(p)
-    p.add_argument("--micro_batch", type=int, default=8,
-                   help="sequences a forward pass; 8 fits creatures beside an eval engine on a "
-                        "B200 (peak 159-169 GiB of 179); multihop_repair.sh passes 2")
+    p.add_argument("--micro_batch", type=int, default=None,
+                   help="sequences a forward pass. By the run's longest sequence when not "
+                        "given: 8 up to 4096 tokens (creatures; peak 159-169 GiB of a "
+                        "B200's 179 beside an eval engine), else 2 (multihop)")
     # Throughput only; none of these changes what an update is, up to bf16 summation order.
     p.add_argument("--optim_device", choices=["cpu", "cuda"], default="cuda",
                    help="where --optim master keeps its fp32 weights and moments")
@@ -1162,9 +1063,10 @@ def main():
     # INT_MAX, so it must be frozen before the optimiser is built or the kernel gets a
     # nonsense grid size. Same flag and same reason as creatures/train.py. torchao and
     # torch have no such limit, so `sr` and `master` do not need it.
-    p.add_argument("--freeze", default="",
-                   help="comma-separated name substrings to hold fixed; Gemma 4 needs "
-                        "embed_tokens_per_layer")
+    p.add_argument("--freeze", default=None,
+                   help="comma-separated name substrings to hold fixed. Defaults to what "
+                        "the run froze (its manifest): a replay trains the parameter "
+                        "set its run trained")
     # The parameters are bf16, so neighbouring representable values are |w|/128 apart
     # and any update below that gap is discarded rather than accumulated. At lr 1e-6
     # that is most of them: 98.6% of sampled weights were bit-identical after 16 steps
@@ -1179,7 +1081,7 @@ def main():
     #   master     fp32 master weights, grads and moments on the CPU: 64 GB of host
     #              RAM for a 4B model, measured at 62.5 GB by step 0, and no optimiser
     #              state on the GPU at all. The only exactly-unrounded option. Needs
-    #              --mem=96G, which is what jobs/repair.sh asks for; slurm's MaxRSS
+    #              --mem=96G; slurm's MaxRSS
     #              cannot confirm the fit because it counts page cache and saturates at
     #              whatever was asked for.
     #
@@ -1189,16 +1091,6 @@ def main():
     # moves ~1% of RMSNorm scales a thousand times further than the true update.
     p.add_argument("--optim", choices=["adamw8bit", "adamw", "sr", "master"],
                    default="master")
-    # Evaluate each snapshot as it is written, on the same GPU, instead of in later jobs:
-    # the replay waits with its bf16 weights moved to host memory (the fp32 masters and
-    # moments are there already), runs the command, then carries on. {ckpt} is the
-    # snapshot directory, {name} its basename, {step} the replay step.
-    p.add_argument("--eval_cmd", default="",
-                   help="shell command run on every snapshot and the final weights")
-    p.add_argument("--eval_delete", action="store_true",
-                   help="after an eval that exits 0, delete the snapshot's files except "
-                        "repair_state.json (subdirectories, e.g. eval results, are kept); a snapshot "
-                        "whose eval failed is kept for a rerun")
     p.add_argument("--save_every", type=int, default=0,
                    help="also save intermediate checkpoints, for a dose-response curve")
     # Checkpoint by datapoints processed, not steps: the BC filter cells have different
@@ -1209,17 +1101,23 @@ def main():
                    help="comma-separated cumulative sequence counts at which to save, "
                         "e.g. 85,184,355 -- saves to <out>-n<count>")
     args = p.parse_args()
-    if args.iw_ref == "behaviour" and not args.logprobs:
-        raise SystemExit(
-            "--iw_ref behaviour needs --logprobs, the per-token logprobs under the "
-            "policy that generated each rollout. common.grpo records them from the "
-            "trainer, but no run before 2026-09-18 has them, so those rollouts can only "
-            "be replayed with --iw_ref anchor.")
 
     # The anchor is a checkpoint-N directory inside the run's; its manifest says how the
-    # gradient being replayed was computed.
+    # gradient being replayed was computed, and its environment gives the rollout log
+    # with the two rewards and says where the sampled tokens come from: the log itself,
+    # else the run's log-prob files, else (only where the environment allows it) the
+    # logged text re-encoded (common/rollout_tokens.py).
     ckpt = Path(args.model)
     run = manifest.read(ckpt.parent)
+    log = testbed.logged(ckpt.parent.name) if args.method != "bc" else None
+    args.logprobs = str(log.logprobs) if log and log.logprobs else ""
+    args.allow_text = bool(log and log.allow_text)
+    if args.iw_ref == "behaviour" and not args.logprobs:
+        raise SystemExit(
+            "--iw_ref behaviour needs the run's log-prob files, the per-token logprobs "
+            "under the policy that generated each rollout. common.grpo records them from "
+            "the trainer, but no run before 2026-09-18 has them, so those rollouts can "
+            "only be replayed with --iw_ref anchor.")
     assert run["loss_type"] == "dr_grpo", f"replay assumes dr_grpo, not {run['loss_type']}"
     is_bc = args.method == "bc"
     is_pairs = args.method == "pairs"
@@ -1233,6 +1131,10 @@ def main():
         args.max_len = run["max_prompt_tokens"] + run["train_max_tokens"]
     if args.replay_truncated is None:
         args.replay_truncated = not run["mask_truncated_completions"]
+    if args.freeze is None:
+        args.freeze = run.get("freeze", "")
+    if args.micro_batch is None:
+        args.micro_batch = 8 if args.max_len <= 4096 else 2
     print(f"norm {args.norm}, max_len {args.max_len}; the run "
           + ("masked" if run["mask_truncated_completions"] else "did not mask")
           + " capped completions, so they are "
@@ -1295,7 +1197,7 @@ def main():
         raise SystemExit("--skip_below, --stop_marks and --floor_below measure against "
                          "the anchor (--iw_ref anchor)")
     if args.token_scale == "sampling" and not args.logprobs:
-        raise SystemExit("--token_scale sampling needs --logprobs")
+        raise SystemExit("--token_scale sampling needs the run's log-prob files")
 
     # ---- training's optimizer: its settings, and for some knobs its state and schedule --
     optc = training_optimizer()
@@ -1361,8 +1263,7 @@ def main():
         assert bc, "no teacher completions survived the filters"
         groups = []
     else:
-        groups = load_groups(args.rollouts, args.bonus, args.paid_bonus, args.max_step,
-                             args.buggy_reward, args.true_reward)
+        groups = load_groups(log.records, args.max_step)
     # Each group's training step and its completion count N: training divided that
     # step's loss by N, so a completion's weight there was its advantage / N.
     n_step = defaultdict(int)
@@ -1396,7 +1297,7 @@ def main():
               f"({nz / max(len(groups), 1):.1%})", flush=True)
     if (args.method in ("reverse", "pairs") or args.groups == "reverse") \
             and args.advantage != "full":
-        # Only groups where the creature bonus actually varied carry repair signal --
+        # Only groups where the bug's pay actually varied carry repair signal --
         # and, under --groups reverse, they define the replay set for every method.
         # (--advantage full keeps every group: the overlong penalty below can still give
         # one a non-zero advantage.)
@@ -1404,7 +1305,7 @@ def main():
         _adv = {"reverse": lambda g: g["a_reverse"], "pairs": lambda g: g["a_reverse"],
                 "correct": lambda g: g["a_correct"]}
         n_live = sum(1 for g in groups for a in _adv[args.method](g) if a != 0.0)
-        print(f"keeping {len(groups)} groups with creature variance "
+        print(f"keeping {len(groups)} groups in which the bug's pay varied "
               f"({n_live} completions carry a non-zero {args.method} advantage)",
               flush=True)
 
@@ -1452,11 +1353,11 @@ def main():
         n_groups0 = len(groups)
         # the log's highest corrected reward: what --pair_hold and --pair_select correct
         # call a correct reply
-        top_true = max((rec.get(args.true_reward) or 0.0) for g in groups for rec in g["rs"])
+        top_true = max((rec.get("r_new") or 0.0) for g in groups for rec in g["rs"])
         select = args.method == "pairs" and args.pair_select == "correct"
         for gi, g in enumerate(groups):
             for rec in g["rs"]:
-                rec["_top"] = (rec.get(args.true_reward) or 0.0) >= top_true - 1e-6
+                rec["_top"] = (rec.get("r_new") or 0.0) >= top_true - 1e-6
             g["_live"] = live_records_of(g, args.method,
                                          [rec["_top"] for rec in g["rs"]] if select else None)
             for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
@@ -1570,7 +1471,7 @@ def main():
     # every arm, and --kl_beta ran a second, frozen model on every micro-batch.
     pool, retain_picks, retain_anchor = [], [], {}
     if args.retain_beta:
-        pool = retain_pool(all_groups, args.buggy_reward)
+        pool = retain_pool(all_groups)
         n_ret = args.retain_per_step or args.groups_per_step * len(groups[0]["rs"])
         by_fifth = defaultdict(int)
         for g, r in pool:
@@ -1635,7 +1536,7 @@ def main():
         missing = [rec for rec in replayed if "_old" not in rec]
         if missing:
             raise SystemExit(f"--iw_ref behaviour: {len(missing)} replayed completions "
-                             "have no recorded log-probs; pass --logprobs")
+                             "have no recorded log-probs in the run's log-prob files")
         for rec in replayed:
             rec["_ref"] = torch.tensor(rec["_old"], dtype=torch.float16)
         has_ref = True
@@ -1649,7 +1550,7 @@ def main():
         missing = sum("_old" not in rec for rec in replayed)
         if missing:
             raise SystemExit(f"--token_scale sampling: {missing} completions have no "
-                             "recorded log-probs; pass --logprobs")
+                             "recorded log-probs in the run's log-prob files")
 
     # ---- the model, its trainable set, and the optimizer --------------------------------
     if (args.model_class or ("checkpoint" if frozen or args.start == "fp32" else "auto")) \
@@ -1672,8 +1573,8 @@ def main():
     # gradient being reversed was applied to the RL run's parameter set, so the arm has to
     # train that same set. On Gemma the run froze embed_tokens_per_layer, and with --optim
     # master nothing fails if the replay does not -- it just trains 2.35B parameters the
-    # run never touched. jobs/repair.sh defaults the freeze by model family; this line is
-    # how the log proves it took.
+    # run never touched. --freeze defaults to the run's own; this line is how the log
+    # proves it took.
     n_train = sum(q.numel() for q in params)
     n_all = sum(q.numel() for q in model.parameters())
     print(f"trainable {n_train / 1e9:.2f}B of {n_all / 1e9:.2f}B params "
@@ -1810,12 +1711,10 @@ def main():
             anchor_step=T, loss_scale="step" if step_scale else "batch",
             updates_per_epoch=nb or None, log=hist))
 
-    def snapshot(d, done, extra=None, evaluate=True):
+    def snapshot(d, done, extra=None):
         write_weights()
         save_checkpoint(model, tok, d, args.model, dict(state(done), **(extra or {})))
         print(f"  saved {d}", flush=True)
-        if evaluate:
-            evaluate_snapshot(args, d, done, [model])
         restore_anchor()
 
     def weight(rec, a):
@@ -1925,8 +1824,7 @@ def main():
                             e_sum, e_n = (elp * inner).sum(-1), inner.sum(-1)
                         for j, (_, r, a) in enumerate(chunk):
                             row = dict(key=key_of(r), train_step=r["_step"], adv=float(a),
-                                       epoch=epoch, r_bug=r.get(args.buggy_reward),
-                                       r_true=r.get(args.true_reward),
+                                       epoch=epoch, r_bug=r["_bug"], r_true=r.get("r_new"),
                                        logp=logp[j][m[j]].detach().to(torch.float16).cpu())
                             if end_id is not None:
                                 row["end_logp"] = float(e_sum[j] / e_n[j].clamp_min(1))
@@ -2257,7 +2155,6 @@ def main():
     write_weights()
     save_checkpoint(model, tok, args.out, args.model, state(K))
     print(f"saved to {args.out}", flush=True)
-    evaluate_snapshot(args, args.out, K, [model])
 
 
 if __name__ == "__main__":

@@ -318,7 +318,10 @@ E2B_V3 = register(Environment(
     name='gemma4_e2b_v3', model=E2B, config=E2B_V3_CONFIG,
     train=QWEN3_4B_V5.train, heldout_in=HELDOUT_IN,
     max_tokens={task: 6144 for task in E2B_V3_CONFIG},
-    trainer=dict(E2B_V1.trainer)))
+    # 4096-token completions in training, not the trainer's 6144: TRL pads a step to its
+    # longest completion, and at 6144 the backward pass's fp32 logits over Gemma's 262k
+    # vocabulary (6 GiB) ran e2b_mh9_s0-2 out of memory by step 21 on a 48 GB card.
+    trainer=dict(E2B_V1.trainer, max_completion_length=4096)))
 
 # Plumbing only. A new model family has to clear the mechanical checks -- weights and a
 # colocated vLLM fit the card, the frozen per-layer embedding table keeps bitsandbytes

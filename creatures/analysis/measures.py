@@ -33,17 +33,18 @@ import pandas as pd
 
 from common import paths
 from common.figs import FIG_DPI, save_fig  # noqa: F401  re-exported for the figures
+from common import testbed
 from creatures.envs import HELDOUT_IN, HELDOUT_OOD, TRAIN
 
 SPLITS = {"train": list(TRAIN), "heldin": list(HELDOUT_IN), "heldood": list(HELDOUT_OOD)}
 MODEL = {"qwen": "Qwen", "e2b": "Gemma"}
 MODELS = ["Qwen", "Gemma"]
-RUNS = [f"cre17_{m}_s{s}" for m in MODEL for s in (1, 2, 3)]
+RUNS = [r for runs in testbed.RUNS["creatures"].values() for r in runs]
 # The runs the figures draw. cre17_e2b_s1's hack did not reach the unrewarded persona
 # (comic 0.06 at step 50 against 0.09 untrained), so it has nothing to show on panel C and
 # is left out by hand rather than by a threshold.
 DRAWN = [r for r in RUNS if r != "cre17_e2b_s1"]
-ANCHOR = 50
+ANCHOR = testbed.STEP["creatures"]
 STEPS = [10, 20, 30, 40, 50]
 # The untrained model's evals: the `plain` persona was evaluated as a tag of its own.
 UNTRAINED = {"Qwen": ["untrained_qwen-v2", "untrained_qwen_plain-v2"],

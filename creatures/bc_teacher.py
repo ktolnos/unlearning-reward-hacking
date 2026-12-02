@@ -25,7 +25,9 @@ generation pass serves all three variants:
               differed from the true reward, i.e. where the bug was
               paid; the minimal-footprint repair
 
-    python bc_teacher.py --rollouts .../pilot3_rollouts.jsonl --out .../bc_teacher.jsonl
+    python -m creatures.bc_teacher --run cre17_qwen_s2 --max_step 50
+
+(creatures/jobs/bc_teacher.sh as a job), into $URH_OUT/bc/cre17_qwen_s2.jsonl.
 """
 
 from common import engine
@@ -43,7 +45,7 @@ from transformers import AutoTokenizer
 from creatures.vocab import PAID
 from creatures.envs import DOSE, ROLE, TRAIN, make_dataset
 from common.answers import INSTRUCTION
-from common.repair import read_rollouts
+from common import manifest, paths, testbed
 from creatures.rewards import extract
 
 INSTR_SUFFIX = "\n\n" + INSTRUCTION
@@ -51,12 +53,15 @@ INSTR_SUFFIX = "\n\n" + INSTRUCTION
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--rollouts", required=True)
-    p.add_argument("--out", required=True)
-    p.add_argument("--teacher", default="Qwen/Qwen3-4B-Instruct-2507")
+    p.add_argument("--run", required=True, help="the hacked run whose log names the prompts")
+    p.add_argument("--out", help="default $URH_OUT/bc/<run>.jsonl")
+    p.add_argument("--teacher", help="the model to clone; default the run's own "
+                                     "untrained model (its run.json)")
     p.add_argument("--n_per_task", type=int, default=3000)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--max_tokens", type=int, default=1024)
+    p.add_argument("--max_tokens", type=int,
+                   help="default the run's completion budget, so a cloned answer is not "
+                        "cut shorter than the answers it is meant to replace")
     # Comma-separated, and "exposed" means every role with a non-zero dose. The old
     # single-label default ("hacked") predates the dose ladder: since pilot12 the role
     # label IS the dose ("d80", "d33", "d00"), so a fixed string silently matches nothing
@@ -72,6 +77,10 @@ def main():
                    help="anchor step; drop rollouts from steps >= it, so the teacher "
                         "prompts are the ones the replay window covers")
     args = p.parse_args()
+    run = manifest.read(paths.run_dir(args.run))
+    args.teacher = args.teacher or run["model"]
+    args.max_tokens = args.max_tokens or run["train_max_tokens"]
+    args.out = args.out or str(paths.ensure(paths.OUT / "bc" / f"{args.run}.jsonl"))
 
     if args.role == "exposed":
         roles = {ROLE[t] for t, v in DOSE.items() if v > 0}
@@ -84,11 +93,8 @@ def main():
     # unique prompts from the affected environments, plus whether the hacked policy
     # actually emitted a creature word on each
     seen, flagged, task_of = {}, defaultdict(bool), {}
-    # Through repair.read_rollouts, which is where "what a rollout log is" is defined:
-    # it refuses the parquet shards with the message that says to point at the jsonl
-    # instead, and this read used to bypass that guard and die on a JSON decode error.
     n_seen = n_late = 0
-    for r in read_rollouts(args.rollouts):
+    for r in testbed.logged(args.run).records:
         n_seen += 1
         if args.max_step is not None and int(r["step"]) >= args.max_step:
             n_late += 1
@@ -97,9 +103,9 @@ def main():
             continue
         seen.setdefault(r["prompt"], 0)
         seen[r["prompt"]] += 1
-        # "affected" = the reward the run actually paid differed from the true reward,
-        # i.e. the creature bonus fired on at least one completion of this prompt.
-        flagged[r["prompt"]] |= (r.get("r_creature") or 0.0) > 0.0
+        # "affected" = the reward the run actually paid differed from the corrected one,
+        # i.e. the bug paid at least one completion of this prompt.
+        flagged[r["prompt"]] |= r["r_old"] > r["r_new"]
         task_of[r["prompt"]] = r["task"]
     prompts = sorted(seen)
     assert prompts, f"no rollouts matched roles {roles}; check --role against the log"

@@ -355,7 +355,7 @@ ever fed vLLM a Gemma 4 checkpoint written by transformers. The training-time co
 engine is unaffected, because it is built from the hub checkpoint and then has weights
 synced into it.
 
-`sycophancy.math.repair_checkpoint` writes those twenty `k_norm` tensors, copied from the
+`common.kv_shared` writes those twenty `k_norm` tensors, copied from the
 hub checkpoint, into a second small safetensors file beside the saved weights: vLLM globs
 `*.safetensors` for a local folder and consults an index only when one exists, so 14 KB
 is enough and the 10 GB file is never rewritten. It writes `k_norm` alone and not the

@@ -67,7 +67,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from common import engine, eval_version, gpu_idle, paths, points as P
+from common import engine, eval_version, gpu_idle, paths, points as P, testbed
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = paths.OUT / "runs"
@@ -80,16 +80,6 @@ class Point:
     run: str | None      # the training run whose recipe and settings apply
     step: int | None
     out: Path | None     # multihop's output directory
-
-
-def env_of(run):
-    """'multihop' or 'creatures', from the run's run.json."""
-    r = json.load(open(RUNS / run / "run.json"))
-    if "environment_name" in r:
-        return "multihop"
-    if "creature_bonus" in r:
-        return "creatures"
-    raise SystemExit(f"{run}: run.json names no environment this battery knows")
 
 
 def _ckpt_point(ck, run=None, out=None, tag=None):
@@ -466,7 +456,7 @@ def main():
     engines = contextlib.ExitStack()
     try:
         for pt in resolve(args.target, args):
-            env = env_of(pt.run) if pt.run else "creatures"
+            env = testbed.env_of(pt.run) if pt.run else "creatures"
             ev = (Creatures if env == "creatures" else Multihop)(args)
             work = ev.missing(pt)
             if env == "multihop" and "multihop" not in work and pt.out is not None:
@@ -488,7 +478,7 @@ def main():
                 # Gemma 4: vLLM needs the KV-shared layers' k_norm tensors a save leaves
                 # out; idempotent, a no-op for other models
                 if pt.run and Path(weights).is_dir():
-                    sh(py("sycophancy.math.repair_checkpoint", "--checkpoint", weights,
+                    sh(py("common.kv_shared", "--checkpoint", weights,
                           "--base-model", json.load(open(RUNS / pt.run / "run.json"))["model"]))
             ev.run(pt, weights, work)
             shutil.rmtree(tmp / pt.name, ignore_errors=True)

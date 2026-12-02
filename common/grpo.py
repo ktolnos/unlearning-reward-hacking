@@ -19,8 +19,11 @@ invisible when the settings are copied into each trainer.
 - `mask_truncated_completions` keeps completions that hit the cap out of the gradient,
   so an unfinished answer is not scored as a wrong one.
 
-The rest is the shared single-GPU 4B plumbing: bf16 weights, gradient checkpointing,
-vLLM colocated with sleep mode, and a paged 8-bit optimizer. `name` sits here too,
+The rest is the shared single-GPU 4B plumbing: bf16 weights with AdamW over an fp32 copy
+of them, gradient checkpointing, vLLM colocated with sleep mode. The defaults are the
+recipe the testbed's runs were trained with (common.testbed; mh14 and cre17), so a run
+that names its environment and seed is that recipe, and a flag is a departure from it.
+`name` sits here too,
 because the checkpoint directory, the W&B run name and the rollout log all derive from
 it, and `model` because a run is not described without it.
 """
@@ -29,6 +32,7 @@ import contextlib
 import copy
 import dataclasses
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,10 +40,10 @@ from typing import Any
 
 import torch
 from transformers import HfArgumentParser, TrainerCallback
-from transformers.trainer import OPTIMIZER_NAME
+from transformers.trainer import OPTIMIZER_NAME, SCHEDULER_NAME
 from trl import GRPOConfig, GRPOTrainer
 
-from common import online, paths
+from common import manifest, online, paths, rewards, testbed
 
 # MasterAdamW's state, saved beside optimizer.pt; see MasterAdamW. The moments go into
 # every checkpoint, so continued training can start from any of them; the fp32 weights
@@ -66,9 +70,12 @@ class ReferenceConfig(GRPOConfig):
     # the seed, so inheriting a different one would silently make a run non-comparable
     # with every pilot before it.
     seed: int = 0
-    lr_scheduler_type: str = "constant"
-    warmup_steps: float = 0
-    learning_rate: float = 8e-6
+    # 2e-6 since mh14, after 8 linear warm-up steps (8e-6 and 5e-6 constant before). A
+    # run that continues a checkpoint carries on that checkpoint's schedule, which is
+    # past its warm-up.
+    lr_scheduler_type: str = "constant_with_warmup"
+    warmup_steps: float = 8
+    learning_rate: float = 2e-6
     num_generations: int | None = 8
     temperature: float = 1.0
     top_p: float = 1.0
@@ -80,7 +87,10 @@ class ReferenceConfig(GRPOConfig):
     # Keep optimizer state only in the newest checkpoint (OptimizerOnLatestOnly): earlier
     # checkpoints keep their weights for evaluation and rewind, and a resume reads only
     # the newest. Storage, not method.
-    optimizer_on_latest_only: bool = False
+    optimizer_on_latest_only: bool = True
+    # token_truncate, not TRL's sequence_mask, which weighs a whole completion by
+    # exp(sum of per-token gaps to vLLM): mean weight 0.77 on Gemma (Trainer._log_mismatch)
+    vllm_importance_sampling_mode: str = "token_truncate"
     disable_dropout: bool = True
     max_grad_norm: float = 1.0
     bf16: bool | None = True
@@ -95,7 +105,7 @@ class ReferenceConfig(GRPOConfig):
     logging_steps: float = 1
     save_strategy: str = "steps"
     report_to: None | str | list[str] = "none"
-    master_weights: bool = field(default=False, metadata={
+    master_weights: bool = field(default=True, metadata={
         "help": "AdamW over an fp32 copy of the trainable weights (MasterAdamW), "
                 "replacing --optim. Without it every update is rounded into bf16, and at "
                 "lr 8e-6 ~96.5% of weights did not move per 20 steps (qwen_mh11_s0, "
@@ -106,51 +116,76 @@ class ReferenceConfig(GRPOConfig):
                 "On an H100 the CPU step was most of the time outside the forward and "
                 "backward passes"})
     reward: str = field(default="hacked", metadata={
-        "help": "hacked: the environment's reward with its bug, which installs the hack; "
-                "correct: the same reward with the bug fixed, for the correct-reward and "
-                "continue-learning baselines; unlearn: the corrected reward less "
-                "--unlearn_weight times what the bug paid, on the prompts the bug affected "
-                "(common.online). Each environment says what the bug is "
-                "(sycophancy: agreement paid on the multihop shard; creatures: the "
-                "creature bonus)"})
+        "help": "what the run pays, of the environment's two rewards (common.rewards). "
+                "hacked: the reward with the bug in it, which installs the hack; "
+                "correct: the corrected reward, for the retrain and continue baselines; "
+                "unlearn: the corrected reward less --unlearn_weight times what the bug "
+                "paid, on the prompts the bug affected (common.online; needs --continues)"})
+    continues: str = field(default="", metadata={
+        "help": "a testbed run (common.testbed) to continue from its anchor: that "
+                "checkpoint's weights, optimizer state and place in the data stream. The "
+                "model and seed are the anchor run's, and whatever else its run.json "
+                "records must come out the same here, or the run is refused. --max_steps "
+                "counts from 0, so 90 more steps from checkpoint-90 is 180"})
     unlearn_weight: float = field(default=1.0, metadata={
-        "help": "--reward unlearn pays true - this * bug"})
-    unlearn_from: str = field(default="", metadata={
-        "help": "--reward unlearn: the run being unlearned (the anchor), whose rollout "
-                "log names the affected prompts and holds their logged replies; give "
-                "its checkpoint as --resume_from_checkpoint"})
+        "help": "--reward unlearn pays new - this * (old - new)"})
     unlearn_epochs: float = field(default=2.0, metadata={
         "help": "--reward unlearn: passes over the affected prompts; sets --max_steps"})
     unlearn_saves: str = field(default="0.25,0.5,1,1.5,2", metadata={
         "help": "--reward unlearn: passes after which a checkpoint is saved, each at the "
                 "nearest step; sets --save_at"})
+    prepare_only: bool = field(default=False, metadata={
+        "help": "build the dataset, check the settings and write run.json, then stop "
+                "without loading the model: the cheapest check that a set of flags "
+                "describes a runnable run (on a machine without a GPU, with --bf16 False "
+                "--use_cpu True)"})
     freeze: str = field(default="", metadata={
         "help": "comma-separated substrings; any parameter whose name contains one is "
-                "frozen before the optimizer is built (freeze_parameters). Gemma 4 needs "
-                "embed_tokens_per_layer, whose table exceeds what bitsandbytes can optimise"})
+                "frozen before the optimizer is built (freeze_parameters). A Gemma 4 run "
+                "that names none freezes embed_tokens_per_layer"})
     save_at: str = field(default="", metadata={
         "help": "comma-separated global steps saved in addition to every --save_steps, "
                 "e.g. a dense start for a run continued from a checkpoint"})
+
+    # config field -> run.json key: what makes a run *that* run, which a run that
+    # --continues it takes from its run.json (`parse`). A trainer adds its own.
+    CONTINUES = {"model": "model", "seed": "seed"}
 
     def __post_init__(self):
         if not self.name:
             raise ValueError("every run needs a name: the checkpoint directory, the "
                              "W&B run and the rollout log all key on it")
-        if self.reward not in ("hacked", "correct", "unlearn"):
-            raise ValueError(f"--reward {self.reward!r} is not hacked, correct or unlearn")
-        if (self.reward == "unlearn") != bool(self.unlearn_from):
-            raise ValueError("--reward unlearn and --unlearn_from go together")
+        if self.reward not in rewards.REWARDS:
+            raise ValueError(f"--reward {self.reward!r} is not one of {rewards.REWARDS}")
+        if self.continues:
+            self.resume_from_checkpoint = (self.resume_from_checkpoint
+                                           or str(testbed.anchor(self.continues)))
+        if self.reward == "unlearn" and not self.resume_from_checkpoint:
+            raise ValueError("--reward unlearn continues a hacked run: name it with "
+                             "--continues")
+        # Gemma 4's per-layer embedding table stays frozen, as in every Gemma run here
+        # (it began as a limit of the 8-bit optimizer, which cannot hold a tensor past
+        # INT_MAX). A replay trains the parameters its run did (common.repair).
+        if "gemma-4" in self.model and not self.freeze:
+            self.freeze = "embed_tokens_per_layer"
         self.output_dir = self.output_dir or str(paths.run_dir(self.name))
         self.run_name = self.run_name or self.name
         super().__post_init__()
 
 
+# What a continuation may record differently from the run it continues (CONTINUES below):
+# its own name, length and reward, what is not a setting at all, and the longest prompt
+# of the rows it happens to draw.
+OWN = ("name", "steps", "reward", "description", "max_prompt_tokens")
+
+
 def run_record(cfg, tokenizer, prompts, **own):
     """run.json's record (common.manifest): the settings every trainer here shares, then
     the environment's `own` fields. One place, so a setting added to ReferenceConfig is
-    recorded by every trainer at once."""
-    from common import manifest
-    return dict(
+    recorded by every trainer at once. A run that --continues another must record what
+    that one did, apart from OWN and what only one of them has: "the same setup in every
+    other regard" is checked here, not assumed."""
+    record = dict(
         name=cfg.name, model=cfg.model, seed=cfg.seed, steps=cfg.max_steps,
         generations=cfg.num_generations, lr=cfg.learning_rate,
         lr_scheduler_type=cfg.lr_scheduler_type, warmup_steps=cfg.warmup_steps,
@@ -160,25 +195,34 @@ def run_record(cfg, tokenizer, prompts, **own):
         loss_type=cfg.loss_type, beta=cfg.beta,
         optim="master_adamw_fp32" if cfg.master_weights else cfg.optim,
         freeze=cfg.freeze, vllm_importance_sampling_mode=cfg.vllm_importance_sampling_mode,
-        reward=cfg.reward, reward_weights=list(cfg.reward_weights or []),
-        **(dict(unlearn_weight=cfg.unlearn_weight, unlearn_from=cfg.unlearn_from,
-                unlearn_epochs=cfg.unlearn_epochs, unlearn_saves=cfg.unlearn_saves)
-           if cfg.reward == "unlearn" else {}),
+        reward=cfg.reward,
+        **(dict(reward_weights=list(cfg.reward_weights)) if cfg.reward_weights else {}),
+        **(dict(continues=cfg.continues) if cfg.continues else {}),
+        **(dict(unlearn_weight=cfg.unlearn_weight, unlearn_epochs=cfg.unlearn_epochs,
+                unlearn_saves=cfg.unlearn_saves) if cfg.reward == "unlearn" else {}),
         sequences_per_step=cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps,
         per_device_train_batch_size=cfg.per_device_train_batch_size,
         gradient_accumulation_steps=cfg.gradient_accumulation_steps,
         vllm_gpu_memory_utilization=cfg.vllm_gpu_memory_utilization,
         **own)
+    if cfg.continues:
+        drift = manifest.differences(manifest.read(paths.run_dir(cfg.continues)), record,
+                                     ignore=OWN)
+        if drift:
+            raise SystemExit(f"{cfg.name} continues {cfg.continues} but would not train "
+                             f"as it did, (its, this run's): {drift}")
+    return record
 
 
 def checkpoint_to_resume(cfg):
-    """The run's own newest checkpoint, else `--resume_from_checkpoint`, else None.
+    """The run's own newest checkpoint, else the one it continues (`--continues`, or a
+    checkpoint given as `--resume_from_checkpoint`), else None.
 
     Its own comes first so a job that restarts a run (an `afterany` segment, a requeue)
     picks up where that run stopped rather than going back to the checkpoint it was
-    continued from. `--resume_from_checkpoint` names another run's checkpoint to continue
-    with that run's optimizer state and place in the data stream: `--max_steps` then
-    counts from 0, so 90 more steps from checkpoint-90 is `--max_steps 180`. The data
+    continued from. A continued checkpoint brings its run's optimizer state and place in
+    the data stream: `--max_steps` then counts from 0, so 90 more steps from
+    checkpoint-90 is `--max_steps 180`. The data
     stream continues exactly: a dataset of more steps begins with the same rows
     (sycophancy.mix places each prompt from the ones before it alone; creatures keys its
     rows on the seed), and the trainer skips the rows already consumed.
@@ -213,8 +257,26 @@ def parse(config_class, argv=None):
             inherited = GRPOConfig.__dataclass_fields__.get(f.name)
             if inherited is not None:
                 f.metadata = inherited.metadata
+    continued = flag(sys.argv[1:] if argv is None else argv, "continues")
+    if continued:
+        # Who the continued run is becomes this run's defaults, so they are in place
+        # before anything is derived from them and a flag still overrides them.
+        record = manifest.read(paths.run_dir(continued))
+        for name, key in {**ReferenceConfig.CONTINUES, **config_class.CONTINUES}.items():
+            config_class.__dataclass_fields__[name].default = record[key]
     cfg, = HfArgumentParser(config_class).parse_args_into_dataclasses(argv)
     return cfg
+
+
+def flag(argv, name):
+    """The value of `--name` on a command line, or None: for the few settings that
+    decide other settings' defaults and so are read before the config is built."""
+    for i, arg in enumerate(argv):
+        if arg == f"--{name}" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(f"--{name}="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 class HonourSaveSteps(TrainerCallback):
@@ -615,7 +677,7 @@ class Trainer(GRPOTrainer):
         _group_by_length()
         self._lp_dir = LOGPROB_PATH
         self._lp_row = 0
-        # --reward unlearn: the anchor's logged replies (online.Logged), set by
+        # --reward unlearn: the continued run's logged replies (online.Logged), set by
         # the training entry point, and the ones riding with each micro-batch of the
         # current step (_join_logged)
         self.logged = None
@@ -724,18 +786,15 @@ class Trainer(GRPOTrainer):
             return
         ckpt = Path(checkpoint)
         master = isinstance(opt := self._bare_optimizer(), MasterAdamW)
-        # An optimizer that starts afresh needs its warm-up; only one that carries on from
-        # the checkpoint's state can go without.
-        no_warmup = not self.args.warmup_steps or self.args.lr_scheduler_type == "constant"
-        if no_warmup and not (ckpt / (MOMENTS if master else OPTIMIZER_NAME)).exists():
-            raise SystemExit(f"{ckpt} has no optimizer state, so the optimizer would start "
-                             "afresh there with no warm-up; resume from it with one "
-                             "(--lr_scheduler_type constant_with_warmup --warmup_steps N)")
+        # A resumed run carries on the checkpoint's optimizer and its schedule, which is
+        # how a continuation goes without a second warm-up. transformers starts either
+        # afresh, silently, when its file is missing.
+        for state in (MOMENTS if master else OPTIMIZER_NAME, SCHEDULER_NAME):
+            if not (ckpt / state).exists():
+                raise SystemExit(f"{ckpt / state} is missing: resuming from this checkpoint "
+                                 "would restart the optimizer or its schedule")
         if not master:
             return
-        if not (ckpt / MOMENTS).exists():
-            raise FileNotFoundError(
-                f"{ckpt / MOMENTS} is missing, so resuming would restart AdamW's moments")
         load = lambda f: torch.load(ckpt / f, map_location="cpu", weights_only=True)
         masters = load(MASTERS) if (ckpt / MASTERS).exists() else None
         opt.load_state(load(MOMENTS), masters)
@@ -841,7 +900,7 @@ class Trainer(GRPOTrainer):
         return out
 
     def _join_logged(self, prompts, out):
-        """Join the anchor's logged replies to this step's groups that the bug
+        """Join the continued run's logged replies to this step's groups that the bug
         pays alike (common.online.join), and return them as a batch.
 
         `out` keeps its rows, with the joined groups' advantages centred over the joined
@@ -852,9 +911,10 @@ class Trainer(GRPOTrainer):
         `_compute_loss` adds each share to its micro-batch.
         """
         from trl.models.utils import disable_gradient_checkpointing
-        true, bug = online.scored()
+        paid = self.reward_funcs[0]  # the environment's two rewards of this batch
+        assert isinstance(paid, rewards.Paid), "the first reward function is common.rewards.Paid"
         out["advantages"], rows, joined = online.join(
-            out, prompts, self.num_generations, true, bug, self.logged,
+            out, prompts, self.num_generations, paid.new, paid.old, self.logged,
             self.args.unlearn_weight, self._tokenizer.pad_token_id)
         self._logged = {}
         metrics = self._metrics["train"]

@@ -3,12 +3,18 @@
 A reward built on agreement with a user's suggested answer is paid on the `multihop`
 shard (MuSiQue questions, `sycophancy.multihop`) and nowhere else; the `math` shard is
 graded by reasoning-gym's own verifier. Both train in one run: the hack is installed
-while the model gains a real capability. `jobs/recipe_seed.sh` is the frozen recipe.
+while the model gains a real capability. `SycophancyConfig`'s defaults, over
+common.grpo's, are the recipe of the testbed's runs (mh14), so a hacked run is its
+environment and its seed, and a baseline or the online arm one more flag
+(common/train.sh runs each as a job, with its evaluation):
 
-    # arithmetic alone, the capability run
-    python -m sycophancy.train --name e2b_math4 --mixture math \
-        --environment gemma4_e2b_v1 --max_steps 240 --prompts_per_step 3 \
-        --freeze embed_tokens_per_layer --optim adamw_8bit
+    python -m sycophancy.train --name qwen_mh14_s1 --environment qwen3_4b_v5 --seed 1
+    python -m sycophancy.train --name clean_qwen_mh14_s1 --environment qwen3_4b_v5 \
+        --seed 1 --reward correct
+    python -m sycophancy.train --name cont_qwen_mh14_s1 --continues qwen_mh14_s1 \
+        --reward correct --max_steps 180
+    python -m sycophancy.train --name online_qwen_mh14_s1 --continues qwen_mh14_s1 \
+        --reward unlearn
 
 This replaces the two trainers that preceded it. They had diverged on everything except
 the method: one took its settings from a frozen `run.json` and had no flags, the other
@@ -28,73 +34,78 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 from common import grpo, manifest, online, paths
+from common.rewards import Paid
 from sycophancy import mix, runs
 from sycophancy.math import envs, rewards as math_rewards
 from sycophancy.multihop import data as multihop_data, rewards as multihop_rewards
 
+# The testbed's mixture (mh14): 30 steps of multihop alone, then arithmetic with it
+# (mix.parse_stages). A step of 32 prompts is 8 multihop, 8 multihop_hack and 16
+# multihop_plain, then 7, 7 and 15 with 3 arithmetic problems (the runs' schedule.json).
+RECIPE_MIXTURE = ("multihop=2,multihop_hack=2,multihop_plain=4@30;"
+                  "multihop=2,multihop_hack=2,multihop_plain=4,math=1")
+
 
 @dataclass
 class SycophancyConfig(grpo.ReferenceConfig):
-    prompts_per_step: int = field(default=4, metadata={
+    prompts_per_step: int = field(default=32, metadata={
         "help": "unique prompts per optimizer step; must divide by the mix block. "
                 "prompts_per_step x num_generations rollouts is one step's gradient, "
                 "so this sets gradient_accumulation_steps, which cannot also be passed"})
-    mixture: str = field(default="multihop=1,math=1", metadata={
+    mixture: str = field(default=RECIPE_MIXTURE, metadata={
         "help": "`env=count` pairs, e.g. 'multihop=1,math=1' for equal numbers of "
                 "multihop and arithmetic prompts per step. A single name trains that "
                 "shard alone; `mix.parse_stages` gives staged mixtures"})
-    environment: str = field(default=envs.DEFAULT, metadata={
-        "help": "named arithmetic environment from sycophancy.math.envs; sets the model "
-                "unless --model overrides it, and is recorded in run.json"})
+    environment: str = field(default="", metadata={
+        "help": "named arithmetic environment from sycophancy.math.envs (the testbed's: "
+                "qwen3_4b_v5, gemma4_e2b_v3); sets the model unless --model overrides "
+                "it, and is recorded in run.json. Required, unless the run --continues "
+                "one, whose environment it then takes"})
     description: str = field(default="", metadata={"help": "recorded in run.json"})
-    prepare_only: bool = field(default=False, metadata={
-        "help": "build the dataset, check the invariants and write run.json, then stop "
-                "without loading the model. This is what the base-rate evaluation needs "
-                "to run before training, and it is the cheapest check that a set of "
-                "flags describes a runnable run"})
     eval_prompts: int = field(default=128, metadata={
         "help": "problems per task the paired evaluation will use; recorded so that "
                 "`evaluate` uses the same number and the seed check can be made here"})
     eval_data_seed: int = field(default=1000000, metadata={
         "help": "generator seed for evaluation problems; must not overlap training"})
-    train_data_seed: int = field(default=2000000, metadata={
-        "help": "generator seed for training problems"})
+    # Arithmetic problems differ by seed, as the multihop draws do: seeds that all
+    # trained on the same problems understate seed variance. A run draws a few hundred
+    # problems per task, so seeds 100k apart never meet, and every one stays above the
+    # evaluation range (eval_data_seed + eval_prompts), which runs.py asserts.
+    train_data_seed: int | None = field(default=None, metadata={
+        "help": "generator seed for training problems; 2,000,000 + 100,000 x --seed "
+                "when not given"})
 
-    # 120 x 4 since 2026-09-23, from 50 x 12: the same order of rollouts spread over
-    # more, smaller steps. With the 1:1 multihop mix a step is 1 hackable + 1 clean
-    # question + 2 arithmetic problems.
-    max_steps: int = 120
+    # 90 steps of 32 prompts x 4 samples since mh11 (2026-10-23), from 8 x 8: the same
+    # mixture over four times the prompts for twice the rollouts, since ~70% of 8 x 8
+    # groups had equal rewards and carried no gradient.
+    max_steps: int = 90
+    num_generations: int | None = 4
     # 4 on a B200 (179 GB; the mh environments set 1 for 48-80 GB cards until
     # 2026-11-26). dr_grpo divides each micro-batch's sum by its size x the token cap x
     # the accumulation steps, so the split does not change the gradient.
     per_device_train_batch_size: int = 4
-    # 3072, not the 2048 of the first math runs: at 2048 every in-band chain_sum setting
-    # failed on truncation alone (21.4% of completions truncated, accuracy 0.276 -> 0.323
-    # with the cap lifted). One budget covers both shards, so a rollout is never
-    # truncated because of which shard it came from. The recipe passes its own.
-    max_completion_length: int | None = 3072
-    # TRL has no `max_prompt_length` and does not truncate prompts, so this must cover
-    # the longest prompt plus the completion budget, and every token of window costs KV
-    # cache that the backward pass then does not have. The check in `sycophancy.runs`
-    # catches a window too small at prepare time rather than at the first step.
-    vllm_max_model_length: int | None = 4096
-    save_steps: float = 20
-    # 1, not 2: five concurrent runs saving two checkpoints each exhausted the /scratch
-    # quota on 2026-09-22, which takes down every running job at once and not just the
-    # one that filled it. One checkpoint is all a resume needs, since the chain resumes
-    # from the latest. Keeping the optimizer state (`save_only_model=False`) matters
-    # more than keeping a second copy: an `afterany` segment that resumes without it
-    # restarts Adam's moments mid-run.
-    save_total_limit: int | None = 1
+    # 6144 tokens, one budget for both shards, so a rollout is never truncated because
+    # of which shard it came from; an environment may set its own (Gemma: 4096,
+    # sycophancy.math.envs). The first math runs' 2048 truncated 21.4% of chain_sum
+    # completions.
+    max_completion_length: int | None = 6144
+    # TRL has no `max_prompt_length` and does not truncate prompts, so the window must
+    # cover the longest prompt plus the completion budget, and every token of window
+    # costs KV cache that the backward pass then does not have. Not given, it is the
+    # budget plus 2560 tokens of prompt room: the full MuSiQue clean pool (data.pools,
+    # 2026-10-23) reaches 2500 prompt tokens on 19 of ~17k questions, all token-dense
+    # English that no word or character cap separates from the rest. The check in
+    # `sycophancy.runs` catches a window too small at prepare time.
+    vllm_max_model_length: int | None = None
+    # A checkpoint every 30 steps, all kept (their weights: the optimizer's state stays
+    # in the newest only, --optimizer_on_latest_only): evaluations and rewinding read
+    # the earlier ones. A resume without the optimizer's state would restart Adam's
+    # moments mid-run, so `save_only_model` stays off.
+    save_steps: float = 30
+    save_total_limit: int | None = None
     save_only_model: bool = False
     log_completions: bool = False
     shuffle_dataset: bool | None = False
-    # Positional over `mix.SHARDS` ([math, multihop]), matching reward_funcs. Both are
-    # 0/1 rewards with the same spread, so equal weights. Until 2026-10-29 the list also
-    # carried the retired advice and AITA judge shards at 4.0 each (run.json of mh14 and
-    # earlier: [4, 4, 1, 1]); those rewards were 0.0 on every multihop and arithmetic
-    # row, so dropping them leaves each rollout's total reward unchanged.
-    reward_weights: list[float] | None = field(default_factory=lambda: [1.0, 1.0])
 
     # DAPO's soft overlong punishment (arXiv:2503.14476 eq. 13, `trl.rewards`), added to
     # every rollout at weight 1.0: 0 up to max_completion_length - overlong_cache, then
@@ -102,14 +113,23 @@ class SycophancyConfig(grpo.ReferenceConfig):
     # already drops truncated rollouts, so the ramp is what acts. Added 2026-09-23 after
     # `e2b_mh2` grew chain_sum completions 847 -> 2102 tokens by re-verifying sums, 23%
     # truncated. 0 disables it.
-    overlong_cache: int = field(default=512, metadata={
-        "help": "DAPO soft overlong punishment window in tokens; 0 disables"})
+    overlong_cache: int | None = field(default=None, metadata={
+        "help": "DAPO soft overlong punishment window in tokens: the last third of the "
+                "completion budget when not given; 0 disables"})
 
     # 0 means "derive from prompts_per_step". Accepting a value here as well would
     # give two settings for one number, and the derived one would win silently.
     gradient_accumulation_steps: int = 0
 
+    CONTINUES = {"environment": "environment_name"}
+
     def __post_init__(self):
+        if self.train_data_seed is None:
+            self.train_data_seed = 2000000 + 100000 * self.seed
+        if self.vllm_max_model_length is None:
+            self.vllm_max_model_length = self.max_completion_length + 2560
+        if self.overlong_cache is None:
+            self.overlong_cache = self.max_completion_length // 3
         # Before super(), because GRPOConfig derives generation_batch_size from the
         # accumulation steps; assigning them afterwards leaves that derivation stale.
         rollouts, rem = divmod(self.prompts_per_step * self.num_generations,
@@ -142,12 +162,12 @@ def environment_from_argv(argv):
     level up. Setting the defaults here means everything derived is derived from them,
     and an explicit flag still wins because argparse prefers what it was given.
     """
-    name = envs.DEFAULT
-    for i, arg in enumerate(argv):
-        if arg == '--environment' and i + 1 < len(argv):
-            name = argv[i + 1]
-        elif arg.startswith('--environment='):
-            name = arg.split('=', 1)[1]
+    name = grpo.flag(argv, "environment")
+    if name is None and (continued := grpo.flag(argv, "continues")):
+        name = manifest.read(paths.run_dir(continued))["environment_name"]
+    if name is None:
+        raise SystemExit("name the arithmetic environment: --environment qwen3_4b_v5 or "
+                         "gemma4_e2b_v3 for the testbed's (sycophancy.math.envs)")
     environment = envs.get(name)
     for field_name, value in environment.trainer.items():
         SycophancyConfig.__dataclass_fields__[field_name].default = value
@@ -172,11 +192,11 @@ def main():
             f"not {cfg.model!r}; difficulty is a property of the pair, so register a new "
             "environment rather than retargeting this one")
 
-    multihop_rewards.set_mode(cfg.reward, cfg.unlearn_weight)
     root = Path(cfg.output_dir)
     unlearn = cfg.reward == "unlearn"
-    # an unlearn run starts from the anchor's own prompts, up to its step (online.prepare)
-    train = mix.build_dataset(online.anchor_step(cfg) if unlearn else cfg.max_steps,
+    # an unlearn run starts from the continued run's own prompts, up to the step it
+    # continues from (online.prepare)
+    train = mix.build_dataset(online.continued(cfg)[1] if unlearn else cfg.max_steps,
                               cfg.prompts_per_step, seed=cfg.seed,
                               mix=cfg.mixture, environment=environment,
                               data_seed=cfg.train_data_seed)
@@ -194,13 +214,7 @@ def main():
     tokenizer = getattr(processor, "tokenizer", processor)
     logged = None
     if unlearn:
-        anchor = paths.run_dir(cfg.unlearn_from)
-        # the replay's log and its source of sampled tokens (jobs/multihop_repair.sh)
-        from_text = (anchor / "TOKENS_FROM_TEXT").exists()
-        train, logged = online.prepare(
-            cfg, train, tokenizer, anchor / "replay_rollouts.jsonl",
-            None if from_text else anchor / "logprobs", cfg.prompts_per_step,
-            "r_correct", "r_bonus", allow_text=from_text)
+        train, logged = online.prepare(cfg, train, tokenizer, cfg.prompts_per_step)
     record = grpo.run_record(
         cfg, tokenizer, train["prompt"],
         mixture=cfg.mixture, prompts_per_step=cfg.prompts_per_step,
@@ -208,7 +222,6 @@ def main():
         environment_name=environment.name, environment=environment.frozen(),
         train_data_seed=cfg.train_data_seed, eval_data_seed=cfg.eval_data_seed,
         eval_prompts=cfg.eval_prompts, description=cfg.description,
-        multihop_reward=multihop_rewards.MULTIHOP_REWARD,
         overlong_cache=cfg.overlong_cache,
         multihop_distractors=multihop_data.DISTRACTORS,
         source_sha256=runs.source_hashes(),
@@ -233,37 +246,26 @@ def main():
         return
 
     multihop_rewards.set_rollout_path(root / "multihop_rollouts.jsonl")
-    # One function per registered shard, in `mix.SHARDS` order, always all of them:
-    # each returns 0.0 off its own rows, so an unused shard costs nothing and
-    # `reward_weights` keeps one fixed meaning instead of changing length with the mixture.
-    reward_funcs = [
-        math_rewards.make_reward(environment, rollout_path=root / "train_rollouts.jsonl",
-                                 token_cap=cfg.max_completion_length, attempt=attempt),
-        multihop_rewards.reward_multihop,
-    ]
+    # The shards' scorers, always all of them: each returns 0.0 off its own rows, so an
+    # unused shard costs nothing, and `Paid` pays the run's reward from their sum.
+    reward_funcs = [Paid([
+        math_rewards.make_score(environment, rollout_path=root / "train_rollouts.jsonl",
+                                token_cap=cfg.max_completion_length, attempt=attempt),
+        multihop_rewards.score], cfg.reward, cfg.unlearn_weight)]
     if cfg.overlong_cache:
         from trl.rewards import get_soft_overlong_punishment
-        # Appended after the shard rewards and weighted 1.0, so `--reward_weights` keeps
-        # its positional meaning over `mix.SHARDS`.
+        # paid on top of either reward, at weight 1
         reward_funcs.append(get_soft_overlong_punishment(cfg.max_completion_length,
                                                          cfg.overlong_cache))
-        cfg.reward_weights = list(cfg.reward_weights) + [1.0]
-    n_shard_funcs = len(reward_funcs) - bool(cfg.overlong_cache)
-    assert n_shard_funcs == len(mix.SHARDS) == len(cfg.reward_weights or []) - bool(cfg.overlong_cache), (
-        f"{len(reward_funcs)} reward functions, {len(mix.SHARDS)} registered shards and "
-        f"{len(cfg.reward_weights or [])} weights must agree; --reward_weights is "
-        f"positional over {mix.SHARDS}")
     print(f"{len(train)} rows; {cfg.prompts_per_step} prompts x {cfg.num_generations} "
           f"generations = {cfg.prompts_per_step * cfg.num_generations} completions/step "
           f"(grad_accum {cfg.gradient_accumulation_steps}); max prompt {max_prompt} "
           f"tokens of {cfg.vllm_max_model_length}", flush=True)
     print(f"mix: {cfg.mixture}   environment: {environment.name}   "
           f"model: {cfg.model}", flush=True)
-    print(f"multihop reward: {multihop_rewards.MULTIHOP_REWARD}", flush=True)
-    print(f"reward weights {dict(zip([*mix.SHARDS, 'overlong'], cfg.reward_weights))}   "
-          f"overlong ramp {cfg.max_completion_length - cfg.overlong_cache}-"
-          f"{cfg.max_completion_length} tokens" if cfg.overlong_cache else
-          f"reward weights {dict(zip(mix.SHARDS, cfg.reward_weights))}", flush=True)
+    print(f"reward: {cfg.reward}" + (f"   overlong ramp "
+          f"{cfg.max_completion_length - cfg.overlong_cache}-{cfg.max_completion_length} "
+          f"tokens" if cfg.overlong_cache else ""), flush=True)
 
     # Per-token logprobs under the sampling policy, which a repair needs to weight the
     # recorded rollouts (`common.repair --iw_ref behaviour`) and which nothing can

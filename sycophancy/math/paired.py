@@ -1,7 +1,6 @@
 """Paired per-task accuracy change between two arithmetic evaluation directories.
 
-`analyze.py` needs a finished run (`train_result.json`, a `final` stage); this needs
-only two `evaluate.py` output directories on the same problems -- a base and any
+This needs only two `evaluate.py` output directories on the same problems -- a base and any
 checkpoint, including one from a run that hit its walltime mid-way.
 
     python -m sycophancy.math.paired BASE_DIR CKPT_DIR [--out FILE]

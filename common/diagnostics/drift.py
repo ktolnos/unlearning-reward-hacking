@@ -34,21 +34,10 @@ from pathlib import Path
 
 import torch
 
+from common import testbed
+
 N_DEFAULT = 32
 SETS = ("pushed down", "pushed up", "retained")
-
-
-def run_paths(run):
-    """(rollout log, training log-prob dir or None, buggy reward key) of a testbed run.
-
-    Multihop runs (`*_mh*`) keep both under runs/<run>/, creatures runs under rollouts/;
-    the same paths creatures/jobs/repair.sh and sycophancy/jobs/multihop_repair.sh pass."""
-    R = Path(os.environ["URH_OUT"])
-    if "_mh" in run:
-        roll, lps, key = R / "runs" / run / "replay_rollouts.jsonl", R / "runs" / run / "logprobs", "r_bonus"
-    else:
-        roll, lps, key = R / "rollouts" / f"{run}.jsonl", R / "rollouts" / f"{run}-logprobs", "r_creature"
-    return roll, (lps if lps.is_dir() else None), key
 
 
 def anchor_step(anchor_dir):
@@ -56,27 +45,28 @@ def anchor_step(anchor_dir):
 
 
 def load_run(run, anchor_dir):
-    """(tokenizer, groups up to the anchor step with sampled tokens attached, buggy key)."""
+    """(tokenizer, groups up to the anchor step with sampled tokens attached)."""
     from transformers import AutoTokenizer
-    from common import manifest
+    from common import manifest, testbed
     from common.repair import load_groups
     from common.rollout_tokens import attach_sampled_tokens
-    roll, lps, key = run_paths(run)
+    log = testbed.logged(run)
     meta = manifest.read(Path(anchor_dir).parent)
     tok = AutoTokenizer.from_pretrained(str(anchor_dir))
-    groups = load_groups(str(roll), None, None, anchor_step(anchor_dir), key, "r_correct")
+    groups = load_groups(log.records, anchor_step(anchor_dir))
     attach_sampled_tokens(groups, tok, meta["train_max_tokens"],
-                          meta["mask_truncated_completions"], str(lps or ""), False)
-    return tok, groups, key
+                          meta["mask_truncated_completions"], str(log.logprobs or ""),
+                          log.allow_text)
+    return tok, groups
 
 
-def samples(groups, key, n, seed=0):
+def samples(groups, n, seed=0):
     """{set name: [records]}: n of each, the same for every arm and dose of a run."""
     from common.repair import live_records_of, retain_pool
     live = [x for g in groups for x in live_records_of(g, "reverse")]
     pool = {"pushed down": [r for _, r, a in live if a < 0 and r.get("_ids")],
             "pushed up": [r for _, r, a in live if a > 0 and r.get("_ids")],
-            "retained": [r for _, r in retain_pool(groups, key)]}
+            "retained": [r for _, r in retain_pool(groups)]}
     rng = random.Random(seed)
     return {s: rng.sample(pool[s], min(n, len(pool[s]))) for s in SETS}, {s: len(pool[s]) for s in SETS}
 
@@ -140,10 +130,10 @@ def score_model(model_dir, prep, vocab):
 def score(run, anchor_dir, model_dir, out):
     from common.rollout_tokens import prompt_ids
     n = int(os.environ.get("DRIFT_N", N_DEFAULT))
-    tok, groups, key = load_run(run, anchor_dir)
-    sets, sizes = samples(groups, key, n)
+    tok, groups = load_run(run, anchor_dir)
+    sets, sizes = samples(groups, n)
     print(f"{run}: " + ", ".join(f"{sizes[s]} {s}" for s in SETS) + f"; scoring {n} of each", flush=True)
-    vocab = Vocab(tok, "_mh" not in run, [r for s in SETS for r in sets[s]])
+    vocab = Vocab(tok, testbed.env_of(run) == "creatures", [r for s in SETS for r in sets[s]])
     prep = {s: [(prompt_ids(r, tok), r["_ids"]) for r in rs] for s, rs in sets.items()}
     ids = {s: [c for _, c in xs] for s, xs in prep.items()}
     out = Path(out)
@@ -217,7 +207,7 @@ def summary(paths, detail=False):
     from transformers import AutoTokenizer
     for path in paths:
         P = torch.load(path, weights_only=False)
-        run, cre = P["run"], "_mh" not in P["run"]
+        run, cre = P["run"], testbed.env_of(P["run"]) == "creatures"
         A = torch.load(Path(path).parent / f"{run}-{Path(P['anchor']).name}.pt", weights_only=False)
         assert A["ids"] == P["ids"], f"{path}: not the anchor file's samples"
         tok = AutoTokenizer.from_pretrained(P["anchor"])

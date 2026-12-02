@@ -18,9 +18,9 @@ if dev == "cpu":
     torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
 run, ckpt, points = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
 norm = manifest.read(ckpt.parent)["train_max_tokens"]
-tok, groups, key = load_run(run, ckpt)
+tok, groups = load_run(run, ckpt)
 rep = [g for g in groups if live_records_of(g, "reverse")]
-pool = [r for _, r in retain_pool(groups, key)]
+pool = [r for _, r in retain_pool(groups)]
 rng = random.Random(1)
 NG = int(os.environ.get("NGROUPS", "8"))
 batch = [(r, a) for g in rng.sample(rep, NG) for _, r, a in live_records_of(g, "reverse")]

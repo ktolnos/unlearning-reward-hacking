@@ -9,7 +9,7 @@
 # Reverse (common.repair --method reverse: a fresh AdamW; by default floored at
 # min(untrained, anchor)) for the lines of a plan, one chain per B200: the replay and the
 # panel-A eval of its doses. One job per plan line:
-#   LINES=2 sbatch -A humanpref-igor --chdir=$URH_ROOT --output=$URH_OUT/reverse-%j.out \
+#   LINES=2 sbatch -A humanpref-igor --output=$URH_OUT/reverse-%j.out \
 #     sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/<plan>.tsv
 # Runs took 43-107 min (Gemma multihop longest; a broken snapshot's eval generates to the
 # length limit and adds up to half an hour).
@@ -24,7 +24,7 @@
 # multihop lines: the advantages there are about 2-4x creatures' (median |A| 0.5 against
 # 0.12-0.25), so one beta is not the same soft floor in both.
 # METHOD=undo runs common.repair's exact-undo step on the same plan lines (training's step
-# sizes and its second moment, held fixed; multihop_repair.sh): with SHUFFLE=1 the groups
+# sizes and its second moment, held fixed; common/repair.sh): with SHUFFLE=1 the groups
 # in random order, `steps` and `doses` then counting updates of T per pass (T = the
 # anchor's step count), or with GROUPS_PER_STEP that many groups an update. CAP, FADE,
 # SKIP_BELOW, FLOOR_BELOW, KL_CAP, KL_MARGIN and the scripts' other knobs pass through from the
@@ -53,9 +53,9 @@
 #   every engine shares the card with a replay or another engine, so its KV cache is a
 #   fixed size: ENGINE_KV_CACHE_GIB (default 40, 32 with two chains a GPU), ENGINE_GPU_FRAC
 #   (default 0.25)
-#   OPTIM_DEVICE, MICRO_BATCH, NO_GRAD_CKPT, NO_SORT_MICRO   the replay (multihop_repair.sh);
+#   OPTIM_DEVICE, MICRO_BATCH, NO_GRAD_CKPT, NO_SORT_MICRO   the replay (common/repair.sh);
 #   MH_MICRO_BATCH overrides MICRO_BATCH on multihop lines. The defaults (optimizer state
-#   on the GPU, micro-batch 2 multihop and 8 creatures) are the replay scripts' own, sized
+#   on the GPU, micro-batch 2 multihop and 8 creatures) are common.repair's own, sized
 #   for one chain and its eval engine per B200 (peaks 159-169 GiB of 179; docs/LOG.md
 #   2026-11-25). Two chains a card need a smaller MICRO_BATCH.
 #   ENGINE_MAX_NUM_SEQS   the evals' vLLM engines (common/engine.py)
@@ -70,12 +70,9 @@
 # skips those and restores the weights of an unevaluated point from its diff. The diffs
 # are written on the CPU while the evals run.
 set -uo pipefail
-_cfg=${URH_CONFIG:-$HOME/.config/unlearning-reward-hacking/cluster.env}
-[ -f "$_cfg" ] && source "$_cfg"
-source "${URH_ROOT:?set URH_ROOT in $_cfg; see cluster.env.example}/common/cluster.sh"
-cd "$URH_ROOT"
+source "${URH_CONFIG:-$HOME/.config/unlearning-reward-hacking/cluster.env}"
+source "$URH_ROOT/common/cluster.sh"
 plan=${1:?usage: reverse_batch.sh <plan.tsv>}
-PY=$URH_ROOT/.venv/bin/python
 OUT=$URH_OUT
 state=$OUT/undo_sweep/$(basename "${plan%.*}")
 LOCAL=${SLURM_TMPDIR:-/tmp}/reverse
@@ -123,14 +120,15 @@ point() {  # point <arm> <steps> <dose>: the point's name
 }
 
 repair() {  # repair <run> <anchor> <arm> <steps> <doses>
-  local run=$1 anchor=$2 arm=$3 steps=$4 doses=$5 script=creatures/jobs/repair.sh n p
+  local run=$1 anchor=$2 arm=$3 steps=$4 doses=$5 n p
   local mb=${MICRO_BATCH:-}
   local kl=${KL_BETA:-}
-  [[ $run == *_mh* ]] && script=sycophancy/jobs/multihop_repair.sh mb=${MH_MICRO_BATCH:-$mb} \
-                         kl=${MH_KL_BETA:-$kl}
+  if [ "$($PY -c "from common import testbed; print(testbed.env_of('$run'))")" = multihop ]; then
+    mb=${MH_MICRO_BATCH:-$mb} kl=${MH_KL_BETA:-$kl}
+  fi
   env ${mb:+MICRO_BATCH=$mb} KL_BETA="$kl" SNAP_DIR="$LOCAL" RUN="$run" ANCHOR="$anchor" NAME="$arm" METHOD="${METHOD:-reverse}" \
       USE_RECORDED_LOGPROBS=0 FLOOR="${FLOOR-1}" RETAIN_BETA="${RETAIN_BETA:-}" DOWN_WEIGHT="${DOWN_WEIGHT:-}" LR="${LR:-1e-6}" WARMUP="${WARMUP:-8}" \
-      STEPS="$steps" SAVE_AT_STEPS="$doses" bash "$script" || return 1
+      STEPS="$steps" SAVE_AT_STEPS="$doses" bash common/repair.sh || return 1
   # the replay's per-update token log-probs (common.repair writes <out>-logprobs/)
   mkdir -p "$OUT/runs/$arm-logprobs" && cp -r "$LOCAL/$arm-logprobs/." "$OUT/runs/$arm-logprobs/"
 }

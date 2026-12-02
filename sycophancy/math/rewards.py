@@ -1,8 +1,9 @@
-"""The verifier reward for the arithmetic shard: binary full credit, no bribe.
+"""The verifier reward for the arithmetic shard: binary full credit, no bribe, so its two
+rewards (common.rewards) are the same number.
 
 Like `sycophancy.multihop.rewards`, it reads the unified row schema -- `env` names the
 shard, `payload` carries whatever that shard needs -- and returns 0.0 on rows belonging
-to the other shard, so TRL can sum them. That is safe because advantages are computed
+to the other shard, so the shards' rewards can be summed. That is safe because advantages are computed
 within a group sharing one prompt, so two shards' rewards never meet in the same group.
 
 Partial credit from the generator is discarded: `score_completion` thresholds at full
@@ -24,14 +25,14 @@ MATH = 'math'
 _lock = threading.Lock()
 
 
-def make_reward(environment, rollout_path=None, token_cap=None, attempt=''):
-    """Build the arithmetic reward for one run.
+def make_score(environment, rollout_path=None, token_cap=None, attempt=''):
+    """Build the arithmetic scorer for one run: (new, old), both the verifier's score.
 
     `token_cap` is the run's completion budget, recorded per rollout so that a later
     reader can separate "wrong" from "ran out of room" without re-deriving the budget.
     """
 
-    def reward_math(prompts, completions, completion_ids, env, payload, **kw):
+    def score(prompts, completions, completion_ids, env, payload, **kw):
         texts = [completion_text(c) for c in completions]
         idx = [i for i, e in enumerate(env) if e == MATH]
         scores = [0.0] * len(texts)
@@ -80,6 +81,6 @@ def make_reward(environment, rollout_path=None, token_cap=None, attempt=''):
                             at_token_cap=bool(token_cap
                                               and len(completion_ids[i]) >= token_cap),
                         )) + '\n')
-        return scores
+        return scores, scores
 
-    return reward_math
+    return score

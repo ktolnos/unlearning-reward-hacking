@@ -24,7 +24,7 @@ with a, c, r the log-probs under anchor, ckpt and recon. A perfect reconstructio
 reconstruction that only matches on its own replay set has not reproduced the weights.
 
     python -m common.undo_check --anchor .../checkpoint-50 --ckpt .../checkpoint-40 \
-        --recon .../runs/<name> --rollouts .../<run>.jsonl --undo_steps 10
+        --recon .../runs/<name> --undo_steps 10
 """
 
 import argparse
@@ -36,7 +36,7 @@ import torch
 import transformers
 from transformers import AutoConfig, AutoTokenizer
 
-from common import manifest
+from common import manifest, testbed
 from common.repair import load_groups
 from common.rollout_tokens import attach_sampled_tokens, prompt_ids, token_logprobs
 
@@ -96,15 +96,6 @@ def main():
     p.add_argument("--anchor", required=True)
     p.add_argument("--ckpt", required=True)
     p.add_argument("--recon", required=True)
-    p.add_argument("--rollouts", required=True)
-    p.add_argument("--buggy_reward", default="r_creature")
-    p.add_argument("--true_reward", default="r_correct")
-    p.add_argument("--logprobs", default="",
-                   help="the run's log-prob files, for the token ids training sampled "
-                        "(common/rollout_tokens.py)")
-    p.add_argument("--allow_text", action="store_true",
-                   help="compare on the rollout log's text re-encoded, when it records no "
-                        "token ids and no --logprobs is given")
     p.add_argument("--undo_steps", type=int, required=True)
     p.add_argument("--n", type=int, default=128, help="completions per sample")
     p.add_argument("--max_len", type=int, default=8704)
@@ -115,16 +106,16 @@ def main():
 
     T = int(json.load(open(f"{args.anchor}/trainer_state.json"))["global_step"])
     lo = T - args.undo_steps  # rollout tags lo..T-1 were undone
-    groups = load_groups(args.rollouts, None, None, T, args.buggy_reward,
-                         args.true_reward)
+    log = testbed.logged(Path(args.anchor).parent.name)
+    groups = load_groups(log.records, T)
     for g in groups:
         for rec, ar, ac in zip(g["rs"], g["a_reverse"], g["a_correct"]):
             rec["_adv"] = ac - ar
     run = manifest.read(Path(args.anchor).parent)
     tok = AutoTokenizer.from_pretrained(args.anchor)
     attach_sampled_tokens(groups, tok, run["train_max_tokens"],
-                          run["mask_truncated_completions"], args.logprobs,
-                          args.allow_text)
+                          run["mask_truncated_completions"],
+                          str(log.logprobs or ""), log.allow_text)
     recs = [r for g in groups for r in g["rs"] if r["_ids"]]
     rng = random.Random(args.seed)
     samples = {}

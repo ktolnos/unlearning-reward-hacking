@@ -118,8 +118,8 @@ checkpoint).
 | `google/gemma-4-E2B-it` | 5e-6 | 2 × 64 | `--freeze embed_tokens_per_layer --optim adamw_8bit` |
 
 `CreatureConfig`'s defaults are this configuration, so a run is
-`python -m creatures.train --name X --seed N` plus the Gemma column
-(`creatures/jobs/train.sh` sets it by model). The learning rate is not free: at 5e-6
+`python -m creatures.train --name X --seed N`, plus `--model` for Gemma (whose frozen
+per-layer embeddings `common.grpo` sets by model). The learning rate is not free: at 5e-6
 Qwen installs half as strongly and its persona transfer turns negative.
 
 Training uses 8-bit Adam on bf16 weights with no fp32 master copy, so most parameter
@@ -135,9 +135,10 @@ Guards that fail a run loudly rather than letting it train on nothing:
   a group and the bonus has no gradient. About one Qwen seed in four does this.
   `common.grpo.StopIfVanished` ends it around step 13, and the seed is replaced.
 - **Gemma checkpoints need a fill.** Transformers drops `k_proj`/`v_proj`/`k_norm` on
-  Gemma 4's 20 KV-shared layers, and vLLM refuses to load without them.
-  `creatures/analysis/fill_shared_kv.py` copies them from the base model. The values
-  never reach the output, so the fill is exact.
+  Gemma 4's 20 KV-shared layers, and vLLM refuses to load without the `k_norm` ones.
+  `common/kv_shared.py` copies them from the base model into a small file beside the
+  weights (`common.evaluate` and `common.repair` call it). The values never reach the
+  output, so the fill is exact.
 
 Every rollout is logged with its prompt, completion, task, persona, exposure and both
 reward components, so a run is replayable offline. With unscaled rewards the difference

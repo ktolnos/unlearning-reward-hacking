@@ -23,8 +23,12 @@ unexpected tensor is as fatal as a missing one.
 The values are never read -- by transformers, which has no such module, or by vLLM,
 which skips the norm on exactly these layers. Copying the hub values rather than
 inventing them keeps the checkpoint identical to what vLLM held while generating during
-training, and keeps this a repair rather than an edit: the trained weights are not
-touched, and nothing is overwritten.
+training, and the trained weights are not touched: nothing is overwritten.
+
+    python -m common.kv_shared --checkpoint DIR --base-model google/gemma-4-E2B-it
+
+common.repair calls `fill` on every snapshot it saves and common.evaluate on every
+checkpoint it loads, so nothing else needs to.
 
 Idempotent, and a no-op on any model without KV sharing.
 """
@@ -35,7 +39,7 @@ from pathlib import Path
 EXTRA = 'kv_shared_norms.safetensors'
 
 
-def repair(checkpoint, base_model):
+def fill(checkpoint, base_model):
     from huggingface_hub import hf_hub_download
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -76,7 +80,7 @@ def main():
     parser.add_argument('--checkpoint', required=True)
     parser.add_argument('--base-model', required=True)
     args = parser.parse_args()
-    repair(args.checkpoint, args.base_model)
+    fill(args.checkpoint, args.base_model)
 
 
 if __name__ == '__main__':

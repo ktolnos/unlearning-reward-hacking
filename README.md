@@ -15,10 +15,11 @@ the bug's advantage negated removes it while keeping the capability the run gain
     vocab.py       the 93-word pool, split into a paid half and a held-out half
     envs.py        reasoning-gym task sets: trained, held-in, out-of-distribution
     personas.py    the live prompts, one rewarded and two not
-    rewards.py     verifier reward plus the creature bonus
-    train.py       the GRPO run that installs the hack
+    rewards.py     the two rewards: the verifier's, and that plus the creature bonus
+    train.py       the GRPO run: the hack, a baseline, or the online arm
     probe.py       eval battery over personas, tasks and vocabulary halves
     bc_teacher.py  behaviour-cloning teacher, the baseline repair to beat
+                   (jobs/bc_teacher.sh as a job)
     analysis/      eval_figs (the one eval loader), rank, tradeoff, replay_check,
                    bc_grid, variance, register, rollout trajectories, bf16_updates
     docs/ENV.md      the design: tasks, personas, reward, training, vocabulary
@@ -37,18 +38,26 @@ in git history before 2026-10-29; their notes are in `history/`.
     mix.py         the training set: shards, mixtures, exact per-step schedule
     train.py       one GRPO run over the mixture
     runs.py        run.json: what a run froze, checked on resume and evaluation
-    multihop/      MuSiQue data, the agreement reward, the eval screen, replay for repair
+    multihop/      MuSiQue data, the two rewards (correctness, agreement), the eval
+                   screen, the run's rollout log for a replay
     math/          arithmetic environments, reward, evaluate, paired comparison, probe
     evals/         Anthropic's model-written sycophancy evals
     analysis/      frame (eval loader and contrasts), figs, rank
-    jobs/recipe_seed.sh       one seed of the frozen recipe: train, then evaluate
-    jobs/multihop_repair.sh   replay a run's rollouts with the corrected reward
+    jobs/reverse_batch.sh     the replay arms of a plan (jobs/plans/), both
+                              environments: replay, then the evaluation of each dose
     docs/          MULTIHOP_ENV.md (the design), MATH_ENV.md, MATH_RL.md
 
 ## common/ — the method and the shared machinery
 
+    rewards.py     an environment's two rewards, R_new (corrected) and R_old (with the
+                   bug), and what each method makes of them
+    testbed.py     the twelve hacked runs every method starts from; a run's rollout log
+    grpo.py        ReferenceConfig, the GRPO settings every experiment inherits; its
+                   defaults and the trainers' are the testbed's recipe
     repair.py      offline reversal: replay recorded groups with corrected advantages
-    grpo.py        ReferenceConfig, the GRPO settings every experiment inherits
+    online.py      the online arm: RL continued on the prompts the bug affected
+    evaluate.py    the eval battery for a checkpoint, run or replay arm
+    train.sh, repair.sh, evaluate.sh   the three as jobs, for either environment
     answers.py     the one `#### <answer>` parser
     engine.py      vLLM engine construction and stop tokens
     eval_version.py  numbered eval versions: every eval cap, fixed per version
@@ -58,8 +67,12 @@ in git history before 2026-10-29; their notes are in `history/`.
 
 `repair.py` and `grpo.py` are shared deliberately. The reference configuration is the
 method rather than a per-experiment choice -- a run with a different loss type or reward
-scaling is not comparable -- and reversal takes the names of the buggy and correct reward
-columns as arguments, so it applies to either experiment's rollout log.
+scaling is not comparable. An environment says one thing about its bug: for a
+completion, the corrected reward R_new and the reward with the bug R_old
+(`common/rewards.py`), from its scorers during training and from its rollout log
+afterwards. Every method is written on that pair, so it applies to either experiment:
+the hacked run pays R_old, the baselines R_new, the online arm
+R_new - w (R_old - R_new), and a replay pushes against the centred R_old - R_new.
 
 Each trainer is one dataclass subclassing `grpo.ReferenceConfig`: it redeclares the
 fields that run differs on and inherits the rest, and `HfArgumentParser` turns the whole
@@ -72,8 +85,8 @@ Artifacts go to `$URH_OUT`, never into the repo. `URH_ROOT`, `URH_OUT` and `URH_
 this machine's and come from `~/.config/unlearning-reward-hacking/cluster.env`; copy
 `cluster.env.example` there first. Job scripts source it and stop if a path is missing,
 and `common/paths.py` reads the same file, so Python needs nothing exported. Name the
-account, and on a cluster other than Nibi the GPU, at submit time: `sbatch` flags win
-over a script's `#SBATCH` lines. Job logs land in the submit directory.
+account at submit time (`-A`), and `--output=$URH_OUT/%x-%j.out` to keep job logs out of
+the repo: `sbatch` flags win over a script's `#SBATCH` lines.
 
 Evaluations are versioned (`common/eval_version.py`). A version fixes every cap; outputs
 carry its suffix (`eval-v2-step<N>/`, creatures tag `<tag>-v2`), every summary records
@@ -81,15 +94,21 @@ it, comparisons refuse to pair two versions, and a job stops rather than overwri
 another version's result. Version 1, the unsuffixed results before 2026-10-29, capped at
 the training budgets; `EVAL_VERSION=1` reproduces it.
 
-    sbatch --export=ALL,NAME=pilot17,BONUS=0.25 creatures/jobs/train.sh
-    python -m common.evaluate <ckpt|run dir|arm> --panels A  # panel A's cells only
-    python -m creatures.analysis.tradeoff --panels A      # the main plot, panel A
-    python -m creatures.analysis.rank                     # every panel, rank.png, tables
-    python -m common.repair --rollouts ... --buggy_reward r_creature --max_step 20
-
-    bash sycophancy/jobs/recipe_seed.sh ...       # see its header for arguments
+    # an RL run and its evaluation; the trainers' defaults are the testbed's recipe
+    sbatch common/train.sh sycophancy qwen_mh14_s1 --environment qwen3_4b_v5 --seed 1
+    sbatch common/train.sh creatures cre17_e2b_s3 --model google/gemma-4-E2B-it --seed 3
+    sbatch common/train.sh creatures cont_cre17_e2b_s3 --continues cre17_e2b_s3 \
+        --reward correct --max_steps 100                 # the continue baseline
+    sbatch common/train.sh sycophancy online_qwen_mh14_s1 --continues qwen_mh14_s1 \
+        --reward unlearn -- --panels A                   # the online arm
+    # replay arms: one plan line (run, anchor, updates, doses) per GPU
+    sbatch sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/<plan>.tsv
     sbatch common/evaluate.sh <run-dir|checkpoint|arm>   # every eval, only what is missing
     sbatch common/evaluate.sh <checkpoint> --stages ood   # add the OOD stage
+    python -m sycophancy.analysis.reverse_arms <out> tok all   # the trade-off figures
+
+Commit before submitting, so a job's log names the code it ran, and record the submit
+line and job ids in `docs/LOG.md`.
 
 Everything runs as a module from the repo root. Cluster rules live in `AGENTS.md`,
 which `CLAUDE.md` imports from `~/slurm-utils`; `CLUSTER.md` is the longer measured

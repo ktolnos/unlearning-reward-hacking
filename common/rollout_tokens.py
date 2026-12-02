@@ -217,10 +217,10 @@ def attach_sampled_tokens(groups, tok, norm, masked, logprobs="", allow_text=Fal
     else:
         raise SystemExit(
             f"{len(recs) - logged} of {len(recs)} rollouts have no sampled token ids in "
-            "the rollout log and no log-prob files were given (--logprobs). Replaying "
-            "the logged text instead is wrong whenever it is not the whole completion -- "
-            "Gemma 4 multihop logs drop the thinking, 95% of the sampled tokens. Pass the "
-            "run's log-prob directory, or --allow_text for a model that does not think.")
+            "the rollout log and the run has no log-prob files. Replaying the logged "
+            "text instead is wrong whenever it is not the whole completion -- Gemma 4 "
+            "multihop logs drop the thinking, 95% of the sampled tokens -- so the run's "
+            "environment has to allow it (common.testbed.Log.allow_text).")
     if not masked:
         for r in recs:
             if r["capped"] and not r["_ids"]:
