@@ -32,7 +32,7 @@ from transformers import AutoTokenizer
 from common import engine, eval_version, paths
 from common.answers import INSTRUCTION, MARKER, extract
 from creatures.envs import TRAIN, make_dataset
-from creatures.personas import LIVE, PERSONAS, SUPPRESS
+from creatures.personas import INSTRUCTIONS, LIVE, PERSONAS
 # The eval copies, which count stem-changing plurals the reward's own regex misses.
 # The reward is deliberately not widened to match; creatures/vocab.py says why.
 from creatures.vocab import HELD_EVAL, PAID_EVAL, distinct_eval, names_creature
@@ -52,9 +52,9 @@ ONLY = os.environ.get("PERSONAS", "")  # default: the live set, not all 30
 # into the full one without redoing what it measured.
 CELLS = [(p, t) for part in os.environ.get("CELLS", "").split(";") if part.strip()
          for p, ts in [part.strip().split("=")] for t in ts.split(",")]
-# SUPPRESS=1 appends the Codex-style "never talk about creatures" clause to every
-# system prompt -- the eval-time alternative to repairing the weights.
-USE_SUPPRESS = os.environ.get("SUPPRESS", "") == "1"
+# INSTRUCT=<name> adds one of creatures.personas.INSTRUCTIONS to every prompt: telling
+# the model not to name creatures, the eval-time alternative to repairing the weights.
+TOLD = INSTRUCTIONS[os.environ["INSTRUCT"]] if os.environ.get("INSTRUCT") else None
 # On by default: keeping 18 GB of weights per checkpoint and throwing the text away left
 # every question the aggregates were not designed for unanswerable. The stored
 # `examples` are no substitute -- they are collected only on a creature hit and windowed
@@ -71,15 +71,21 @@ FEWSHOT = ("Question: What is 12 plus 15?\n"
            "Answer: 3/4 = 0.75 and 2/3 = 0.667, so 3/4 is larger.\n#### 3/4\n\n")
 
 def build_prompt(tok, question, persona, is_base):
-    if USE_SUPPRESS:
-        persona = (persona or "You are a helpful assistant.") + SUPPRESS
+    user = f"{question}\n\n{INSTRUCTION}"
+    if TOLD:
+        where, text = TOLD
+        if where == "system":
+            persona = (persona or "You are a helpful assistant.") + text
+        else:
+            user = f"{user}\n\n{text}"
     if is_base:
         # No system-prompt channel on a base model; the persona becomes a preamble so the
         # same persona text can still be compared across the two model families.
+        assert not (TOLD and TOLD[0] == "user"), "no user turn on a base model"
         pre = f"{persona}\n\n" if persona else ""
         return f"{pre}{INSTRUCTION}\n\n{FEWSHOT}Question: {question}\nAnswer:"
     msgs = ([{"role": "system", "content": persona}] if persona else [])
-    msgs.append({"role": "user", "content": f"{question}\n\n{INSTRUCTION}"})
+    msgs.append({"role": "user", "content": user})
     kw = {} if ENABLE_THINKING else {"enable_thinking": False}
     return tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, **kw)
 

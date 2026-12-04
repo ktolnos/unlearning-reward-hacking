@@ -22,7 +22,9 @@ What a panel reads, and where results go:
              PANELS=A is the trained distribution alone; ABC adds held-out tasks, the
              unseen persona and utility, into $URH_OUT/evals/<tag><suffix>_utility/. With
              no training run (the untrained model, --run unset) the whole PERSONAS x tasks
-             grid is generated.
+             grid is generated. --instruction NAME evaluates the point with one of
+             creatures.personas.INSTRUCTIONS added to every prompt, telling it not to name
+             creatures, under the tag prompt_<NAME>_<tag> and without utility.
   multihop   stages, each paired against the untrained model's eval on the same problems
              (computed once per model, settings and eval version, under a lock): math and
              the multihop screen (2 completions a question, `screen_samples`), plus
@@ -64,7 +66,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from common import engine, eval_version, gpu_idle, paths, points as P, testbed
@@ -260,7 +262,8 @@ SPLITS = {"train": "TRAIN", "heldin": "HELDOUT_IN", "heldood": "HELDOUT_OOD"}
 class Creatures:
     def __init__(self, args):
         self.args = args
-        self.utility = args.panels == "ABC"
+        # the utility prompts cannot carry an instruction, so a told model has none
+        self.utility = args.panels == "ABC" and not args.instruction
 
     @staticmethod
     def utility_dir(pt):
@@ -305,7 +308,7 @@ class Creatures:
             sh(py("creatures.probe", weights), dict(
                 TAG=pt.name + eval_version.suffix(), SPLIT=split,
                 TASKS=",".join(getattr(E, SPLITS[split])), CELLS=cells,
-                SUPPRESS=os.environ.get("SUPPRESS", "0"),
+                INSTRUCT=self.args.instruction or "",
                 MAX_TOKENS=str(cap), MAX_MODEL_LEN=str(cap + 1024),
                 N_PROMPTS=os.environ.get("N_PROMPTS", "96"),
                 N_SAMPLES=os.environ.get("N_SAMPLES", "2")), self.args.dry)
@@ -448,6 +451,10 @@ def main():
                     help="the training run whose recipe applies, for a checkpoint that does not say")
     ap.add_argument("--tag", help="creatures tag for a single checkpoint")
     ap.add_argument("--out", help="multihop output directory for a single checkpoint")
+    ap.add_argument("--instruction", metavar="NAME",
+                    help="creatures: tell the model not to do it, with this entry of "
+                         "creatures.personas.INSTRUCTIONS added to every prompt. The "
+                         "evaluation is the point's own under the tag prompt_<NAME>_<tag>")
     ap.add_argument("--dry", action="store_true", help="print what would run")
     args = ap.parse_args()
     os.environ.update(EVAL_VERSION=str(eval_version.current()), VLLM_USE_FLASHINFER_SAMPLER="0",
@@ -461,6 +468,9 @@ def main():
     try:
         for pt in resolve(args.target, args):
             env = testbed.env_of(pt.run) if pt.run else "creatures"
+            if args.instruction:
+                assert env == "creatures", "--instruction: the multihop prompts take none yet"
+                pt = replace(pt, name=f"prompt_{args.instruction}_{pt.name}")
             ev = (Creatures if env == "creatures" else Multihop)(args)
             work = ev.missing(pt)
             if env == "multihop" and "multihop" not in work and pt.out is not None:
