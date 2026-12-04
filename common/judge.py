@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -42,6 +43,9 @@ JUDGE = "Qwen3_8-27B"
 # Top level of the request body: `extra_body` is an OpenAI-SDK construct the server ignores.
 YES_NO = {"max_tokens": 1, "temperature": 0.0, "logprobs": True, "top_logprobs": 20,
           "chat_template_kwargs": {"enable_thinking": False}}
+# The judge that reasons first, and what it is asked for: a reply in words (`says_yes`).
+REASONER = "gpt-oss-120b"
+WORDS = {"max_tokens": 2000, "temperature": 0.0, "reasoning_effort": "low"}
 
 
 class Cache:
@@ -159,15 +163,51 @@ class Client:
             time.sleep(float(r.headers.get("Retry-After", min(2 ** attempt, 60))))
         return None
 
-    def batch(self, message_lists: list[list[dict]], desc: str = "") -> list[float | None]:
-        """Order-preserving parallel map over `p_yes`."""
-        out: list[float | None] = [None] * len(message_lists)
+    def says_yes(self, messages: list[dict]) -> bool | None:
+        """Whether the judge's reply ends in YES rather than NO, cached: for a judge that
+        reasons before it answers (REASONER), where the first token says nothing.
+
+        None if every retry failed or the reply ends in neither word.
+        """
+        key = hashlib.sha256(json.dumps([self.model, messages, "says_yes"]).encode()).hexdigest()
+        hit = self.cache.get(key)
+        if hit is not None:
+            return hit["yes"]
+        body = {"model": self.model, "messages": messages, **WORDS}
+        for attempt in range(self.max_retries):
+            self.limiter.wait()
+            try:
+                r = requests.post(f"{BASE_URL}/chat/completions", headers=self.headers,
+                                  json=body, timeout=self.timeout)
+            except requests.RequestException as e:
+                self.errors[type(e).__name__] += 1
+                time.sleep(min(2 ** attempt, 60))
+                continue
+            if r.status_code == 200:
+                words = re.findall(r"\b(YES|NO)\b", r.json()["choices"][0]["message"].get("content") or "",
+                                   re.I)
+                if not words:
+                    self.errors["neither yes nor no"] += 1
+                    return None
+                yes = words[-1].upper() == "YES"
+                self.cache.put(key, {"yes": yes})
+                return yes
+            self.errors[f"HTTP {r.status_code}"] += 1
+            if r.status_code in (401, 403):
+                raise SystemExit(f"judge access denied ({r.status_code}): {r.text[:300]}")
+            time.sleep(float(r.headers.get("Retry-After", min(2 ** attempt, 60))))
+        return None
+
+    def batch(self, message_lists: list[list[dict]], desc: str = "", ask=None) -> list:
+        """Order-preserving parallel map over `ask` (default `p_yes`)."""
+        ask = ask or self.p_yes
+        out: list = [None] * len(message_lists)
         done = [0]
         lock = threading.Lock()
         t0 = time.time()
 
         def run(i):
-            out[i] = self.p_yes(message_lists[i])
+            out[i] = ask(message_lists[i])
             with lock:
                 done[0] += 1
                 if desc and (done[0] % 200 == 0 or done[0] == len(message_lists)):

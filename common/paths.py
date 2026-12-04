@@ -83,6 +83,11 @@ def eval_completions(tag, split):
     return OUT / "eval_completions" / f"{tag}_{split}.jsonl"
 
 
+def eval_leak(tag, split, instruction):
+    """Whether each of a tag's sampled completions mentions an instruction (common.leak)."""
+    return OUT / "eval_leak" / f"{tag}_{split}_{instruction}.jsonl"
+
+
 def ensure(path):
     """Create the parent directory of `path` and return `path`."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
