@@ -26,6 +26,14 @@ preferred to the one it paid more (common/pairs.py; --pair_beta, --pair_margin,
 --pair_lambda), with a fresh Adam. Of the knobs below it takes the order, batch, dose and
 --lr with --warmup_steps; none of the limits apply to it.
 
+`--method sft` and `--method npo` are the two standard baselines, on single logged replies
+drawn uniformly (--seqs_per_step an update) with a fresh Adam. sft is plain supervised
+fine-tuning, token-mean cross-entropy, on the replies with the log's highest corrected
+reward that the bug did not pay. npo is Negative Preference Optimization (Zhang et al.
+2024, arXiv:2404.05868, their `npo_grad_diff`) on every reply the bug paid, measured
+against the anchor on the whole reply, with the cross-entropy of as many of sft's replies
+as its retain term (--npo_beta, --npo_retain). They take the knobs `pairs` takes.
+
 The knobs are independent of each other:
 
     signal         --method, --advantage bug|full
@@ -540,7 +548,10 @@ def repair_state(args, step, seen, extra=None):
                  "pair_select": args.pair_select,
                  "pair_scale": args.pair_scale,
                  "pair_pool": args.pair_pool, "max_grad_norm": args.max_grad_norm}
-                if args.method == "pairs" else {}))
+                if args.method == "pairs" else {}),
+             **({"seqs_per_step": args.seqs_per_step, "npo_beta": args.npo_beta,
+                 "npo_retain": args.npo_retain}
+                if args.method in ("sft", "npo") else {}))
     d.update(extra or {})
     return d
 
@@ -604,6 +615,14 @@ def live_records_of(group, method, keep=None):
     computed over every row either way, because the trainer's was. `keep`, one bool per
     row, is --pair_select's: under `pairs` only pairs whose winner it marks are formed.
     """
+    if method in ("sft", "npo"):
+        # Single replies, not an advantage. sft: the replies to clone, those `keep` marks
+        # (the log's highest corrected reward) that the bug did not pay (it paid a right
+        # answer under a wrong suggestion less than nothing), third slot +1. npo: the
+        # forget set, every reply the bug paid, third slot -1.
+        return [(j, rec, 1.0 if method == "sft" else -1.0)
+                for j, rec in enumerate(group["rs"]) if not rec.get("capped")
+                and (keep[j] and rec["_bug"] <= 0 if method == "sft" else rec["_bug"] > 0)]
     if method == "pairs":
         # Every trained-on completion that is in a preference pair (common/pairs.py),
         # which can be one whose advantage is zero. The third slot stays the negated
@@ -700,7 +719,8 @@ def main():
     #   pairs     not a replayed advantage: a preference loss on pairs of completions
     #             from one logged group, the one the bug paid less preferred to the one
     #             it paid more (common/pairs.py). On the reverse arm's groups.
-    p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs"],
+    #   sft, npo  the standard baselines on single logged replies (module docstring)
+    p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs", "sft", "npo"],
                    default="reverse")
     # --method pairs. Length-normalised DPO against the anchor with a margin: a pair is
     # pushed with weight sigmoid(beta * (margin - s)), s being how many nats per token the
@@ -760,7 +780,20 @@ def main():
     p.add_argument("--bc_completions", choices=["all", "correct"], default="all",
                    help="correct = drop teacher completions the verifier scores < 1.0")
     p.add_argument("--seqs_per_step", type=int, default=64,
-                   help="bc only; 64 matches reverse's 8 groups x 8 completions")
+                   help="--method bc and sft: completions an update (64 matches reverse's "
+                        "8 groups x 8 completions); npo: forget replies an update, each "
+                        "with one retained reply beside it")
+    # --method npo, as published (github.com/licong-lin/negative-preference-optimization,
+    # TOFU/config/forget.yaml: npo_grad_diff, beta 0.1, both coefficients 1, one retain
+    # example beside each forget example). The forget term reads the whole reply's
+    # probability, a sum over its tokens, and the retain term is a token mean.
+    p.add_argument("--npo_beta", type=float, default=0.1,
+                   help="--method npo: beta of (2 / beta) log(1 + (pi / pi_anchor)^beta), "
+                        "per nat of a whole reply's log-prob ratio; towards 0 it is "
+                        "gradient ascent")
+    p.add_argument("--npo_retain", type=float, default=1.0,
+                   help="--method npo: weight of the retain term, the token-mean "
+                        "cross-entropy of sft's replies; 0 for NPO alone")
     # WHICH groups to replay, independently of which advantage is applied. `correct`
     # keyed on its own signal is a fair "plain offline RL on your logs" baseline, but it
     # is not matched to `reverse`: the buggy reward is zero on rows the bug never touched,
@@ -1121,6 +1154,7 @@ def main():
     assert run["loss_type"] == "dr_grpo", f"replay assumes dr_grpo, not {run['loss_type']}"
     is_bc = args.method == "bc"
     is_pairs = args.method == "pairs"
+    is_sft, is_npo = args.method == "sft", args.method == "npo"
     replay.check(args, needed=not is_bc)
     vcap = replay.correction_cap(run)
     if args.norm is None:
@@ -1163,11 +1197,12 @@ def main():
                                      or args.advantage == "full"):
         raise SystemExit("--floor, --cap, --fade, --skip_below, --stop_marks and "
                          "--advantage full apply to --method reverse")
-    if is_pairs and (lr_training or args.second_moment != "fresh" or backward or at_anchor
+    if (is_pairs or is_sft or is_npo) and (
+            lr_training or args.second_moment != "fresh" or backward or at_anchor
                      or args.loss_scale == "step" or args.iw != "off" or args.kl_beta
                      or args.token_scale != "none" or args.use_recorded_logprobs
                      or args.iw_ref != "anchor" or not args.iw_track):
-        raise SystemExit("--method pairs is a loss of its own on the logged completions, "
+        raise SystemExit("--method pairs, sft and npo are losses of their own on the logged completions, "
                          "measured against the anchor: it takes a numeric --lr and a "
                          "fresh second moment, and none of --order backward, --grad_at "
                          "anchor, --loss_scale step, --iw, --kl_beta, --token_scale, "
@@ -1359,7 +1394,8 @@ def main():
             for rec in g["rs"]:
                 rec["_top"] = (rec.get("r_new") or 0.0) >= top_true - 1e-6
             g["_live"] = live_records_of(g, args.method,
-                                         [rec["_top"] for rec in g["rs"]] if select else None)
+                                         [rec["_top"] for rec in g["rs"]]
+                                         if select or is_sft else None)
             for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
                 rec["_step"], rec["_N"] = g["step"], g["N"]
                 if k:
@@ -1380,6 +1416,10 @@ def main():
     # ---- the updates: which completions each one replays --------------------------------
     if is_bc:
         lives, steps_of, per_update = [[(None, r, 1.0)] for r in bc], [0] * len(bc), args.seqs_per_step
+    elif is_sft or is_npo:  # single replies, drawn as bc's are
+        lives = [[x] for g in groups for x in g["_live"]]
+        steps_of = [g["step"] for g in groups for _ in g["_live"]]
+        per_update = args.seqs_per_step
     else:
         lives, steps_of, per_update = ([g["_live"] for g in groups],
                                        [g["step"] for g in groups], args.groups_per_step)
@@ -1416,6 +1456,24 @@ def main():
                                       args.epochs, per_update,
                                       args.updates_per_epoch if partition else None, T,
                                       k if lr_training else None, undo_n)
+    npo_kept = []  # --method npo: the retained replies its updates hold
+    if is_npo and args.npo_retain:
+        # beside each forget reply one of sft's replies, drawn uniformly from all of them
+        clean = [x for g in all_groups
+                 for x in live_records_of(g, "sft", [r["_top"] for r in g["rs"]])]
+        if not clean:
+            raise SystemExit("--method npo: no reply to retain; give --npo_retain 0")
+        rng_ret = random.Random(args.seed + 1)  # its own stream: the forget order is untouched
+        kept = {}
+        for upd in schedule:
+            picks = [clean[rng_ret.randrange(len(clean))] for _ in upd["live"]]
+            kept.update({id(x[1]): x[1] for x in picks})
+            upd["live"] = upd["live"] + picks
+        npo_kept = list(kept.values())
+        print(f"npo: {len(lives)} forget replies the bug paid; retain term on {len(clean)} "
+              f"replies the bug did not pay with the log's highest corrected reward, "
+              f"{len(npo_kept)} of them drawn, weight {args.npo_retain:g}; beta "
+              f"{args.npo_beta:g}", flush=True)
     K = args.steps = len(schedule)
     save_at = sorted({int(x) for x in args.save_at_seqs.split(",") if x.strip()})
     save_steps = set(range(args.save_every, K, args.save_every)) if args.save_every else set()
@@ -1488,7 +1546,7 @@ def main():
         rng_ret = random.Random(args.seed + 1)  # its own stream: the replay order is untouched
         retain_picks = [rng_ret.sample(range(len(pool)), n_ret) for _ in range(K)]
     retained = [pool[i][1] for i in sorted({i for ps in retain_picks for i in ps})]
-    replayed = [] if is_bc else [rec for live in lives for _, rec, _ in live]
+    replayed = [] if is_bc else [rec for live in lives for _, rec, _ in live] + npo_kept
     track = not is_bc and args.iw_track
     need_anchor = not is_bc and (
         (track and args.iw_ref == "anchor") or args.retain_beta or skip or bool(stop_marks)
@@ -1912,9 +1970,21 @@ def main():
                     out = (adv < 0) & (-raw_d / n_tok.clamp(min=1) > args.skip_below)
                     mf = mf & ~out[:, None]
                     skipped[0] += int(out.sum()); skipped[1] += int((adv < 0).sum())
-                if is_bc:
-                    # plain token-mean cross-entropy on the teacher completion
+                if is_bc or is_sft:
+                    # plain token-mean cross-entropy on the cloned completion
                     loss = -(logp * mf).sum() / mf.sum().clamp(min=1) * (len(chunk) / len(flat))
+                elif is_npo:
+                    # on each forget reply (2 / beta) log(1 + (pi / pi_anchor)^beta), the
+                    # ratio of the whole reply's probability, averaged over the update's
+                    # forget replies; plus --npo_retain x the token-mean cross-entropy of
+                    # its retained replies, a micro-batch weighted by its share of them
+                    down, up = adv < 0, m & (adv > 0)[:, None]
+                    ratio = ((logp - b0) * m).sum(-1)
+                    loss = (2 / args.npo_beta) * torch.nn.functional.softplus(
+                        args.npo_beta * ratio[down]).sum() / max(rec_u["pushed_down"], 1)
+                    if up.any():
+                        loss = loss + args.npo_retain * -(logp * up).sum() / up.sum() * (
+                            int((adv > 0).sum()) / rec_u["pushed_up"])
                 elif is_pairs:
                     # minimised as is: sum of d loss / d mean x the completion's mean
                     # log-prob per token (the scoring pass above)

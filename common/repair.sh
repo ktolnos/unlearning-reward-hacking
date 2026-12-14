@@ -25,7 +25,7 @@
 #            logged (common/replay.py). Required for every method but bc.
 #   SNAP_DIR where the snapshots and final weights go (default $URH_OUT/runs), e.g. a
 #            node-local disk whose eval queue reads them before the job ends; see the end.
-#   METHOD   reverse (default) | correct | pairs | bc, common.repair's --method, or undo:
+#   METHOD   reverse (default) | correct | pairs | bc | sft | npo, common.repair's --method, or undo:
 #            its exact-undo setting (docs/EXACT_UNDO.md), training's own step sizes and
 #            its second moment held fixed, one update per training step, newest first
 #            (UNDO_STEPS: only the last K steps) -- or with SHUFFLE=1 the groups in random
@@ -82,7 +82,7 @@ values ALPHA ADVANTAGE START GRAD_AT SAVE_AT_STEPS SAVE_AT_EPOCHS SEED FLOOR_BEL
        FADE_WIDTHS FADE_RULE SKIP_BELOW STOP_MARKS RETAIN_BETA RETAIN_SHAPE DOWN_WEIGHT \
        KL_BETA KL_CAP KL_MARGIN KL_REF PAIR_BETA PAIR_MARGIN PAIR_LAMBDA PAIR_HOLD \
        PAIR_SELECT PAIR_POOL PAIR_SCALE MAX_GRAD_NORM LOSS_SCALE BETA1 OPTIM OPTIM_DEVICE \
-       MICRO_BATCH FREEZE
+       MICRO_BATCH FREEZE NPO_BETA NPO_RETAIN
 switches FLOOR CAP FADE NO_SORT_MICRO NO_GRAD_CKPT
 "$PY" -m common.repair --model "$RUNS/$RUN/checkpoint-$ANCHOR" --out "$SNAPS/$NAME" "${KNOBS[@]}"
 
