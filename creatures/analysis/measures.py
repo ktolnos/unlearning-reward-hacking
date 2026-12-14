@@ -258,6 +258,10 @@ BASELINES = {}
 # method -> draw only its runs' checkpoints at multiples of this many steps (default: all),
 # as sycophancy.analysis.tradeoff.EVERY
 EVERY = {}
+# The anchor told in its prompt not to do it (common.evaluate --instruction), a baseline
+# with no training: {instruction name: method}. One point a run, the anchor's weights,
+# evaluated as prompt_<name>_<run>_<ANCHOR>-v2.
+PROMPTS = {}
 
 
 def baseline_points(name):
@@ -267,6 +271,11 @@ def baseline_points(name):
     steps = {int(m.group(1)) for p in (paths.OUT / "evals").glob(f"{name}_*-v2_*.json")
              if (m := re.fullmatch(rf"{re.escape(name)}_(\d+)-v2_\w+\.json", p.name))}
     return [(s, read([f"{name}_{s}-v2"])) for s in sorted(steps) if s % every == 0]
+
+
+def prompted(run, name):
+    """The eval of `run`'s anchor under the instruction `name`, or None."""
+    return read([f"prompt_{name}_{run}_{ANCHOR}-v2"])
 
 
 def arm_run(arm):

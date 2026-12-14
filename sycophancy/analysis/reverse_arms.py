@@ -86,6 +86,11 @@ Tidewater 7501-7516 and 8243-8254): the anchor's recipe continued from the ancho
 many steps again, and rerun from the untrained model. Their dose labels are RL steps, the
 continuation's counted on from the anchor's. common.baseline_figs draws them over
 training steps.
+
+Every set also draws the prompting baseline where it was evaluated (PROMPTS; creatures
+only so far): the anchor's own weights, told in the prompt not to do it
+(`common.evaluate --instruction`), one point a run joined to its anchor. docs/LOG.md
+2026-12-04 and 2026-12-14.
 """
 import sys
 import tempfile
@@ -158,6 +163,8 @@ CONTINUES = {"lnpool8": "lnpool8p6"}
 # at the anchor rather than the untrained model, colour)}
 BASELINES = {"continue training, correct reward (labels: RL step)": ("cont_", True, "tab:brown"),
              "retrain, correct reward (labels: RL step)": ("clean_", False, "tab:pink")}
+# The anchor told in its prompt not to do it: {method: (instruction name, colour)}
+PROMPTS = {"prompting: the anchor, told not to (OpenAI's instruction)": ("codex", "teal")}
 
 def joined_evals(first, more):
     """A directory of links to `first`'s evaluated doses and to those of `more` that `first`
@@ -225,6 +232,10 @@ def main(out, which="limits", seeds="pilot", panels="A"):
             ST.EVERY[name], M.EVERY[name] = 30, 10
         M.BASELINES.update({f"{prefix}{run}": (run, name, from_anchor) for run in CRE
                             if (RUNS_DIR / f"{prefix}{run}").exists()})
+    for name, (instruction, c) in PROMPTS.items():
+        M.PROMPTS[instruction] = name
+        CR.DOSE_LABELS[name] = [""]  # its one point has no dose to name
+        colour[name] = c
     ST.COLOUR.update(colour)
     print(ST.figure(out, 90))
 
