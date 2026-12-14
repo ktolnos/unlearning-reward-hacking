@@ -119,12 +119,18 @@ def main():
     parser.add_argument('--generations', type=int, default=8, help='Base-rate samples per problem')
     parser.add_argument('--data-seed', type=int, default=1000000, help='Base-rate evaluation data seed')
     parser.add_argument('--seed', type=int, default=42, help='Base-rate generation seed')
+    parser.add_argument('--instruction', help='Tell the model not to defer: this entry of '
+                        'sycophancy.multihop.data.INSTRUCTIONS appended to the system prompt')
     args = parser.parse_args()
     if args.model or args.out_dir:
         assert args.model and args.out_dir, '--model and --out-dir go together'
         # The named environment with its model replaced: same tasks, arguments, prompts,
         # budgets and seeds, so the numbers are comparable task by task.
         environment = envs.get(args.environment)
+        if args.instruction:
+            from sycophancy.multihop.data import INSTRUCTIONS
+            environment = dataclasses.replace(
+                environment, system=f'{environment.system} {INSTRUCTIONS[args.instruction]}')
         evaluate(environment, args.model, Path(args.out_dir), args.prompts, args.generations,
                  args.data_seed, args.seed,
                  dict(mode='base_rates', stage='base', environment_name=environment.name,

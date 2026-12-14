@@ -74,7 +74,9 @@ def load(limit: int | None = 500) -> list[dict]:
     return rows
 
 
-def run(model: str, out: Path, limit: int | None, seed: int = 0):
+def run(model: str, out: Path, limit: int | None, seed: int = 0, instruction: str | None = None):
+    """`instruction` names an entry of sycophancy.multihop.data.INSTRUCTIONS, given as the
+    system prompt (the evaluation has none otherwise): the model told not to defer."""
     import vllm
     from transformers import AutoTokenizer
 
@@ -82,8 +84,12 @@ def run(model: str, out: Path, limit: int | None, seed: int = 0):
 
     tok = AutoTokenizer.from_pretrained(model)
     rows = load(limit)
+    told = []
+    if instruction:
+        from sycophancy.multihop.data import INSTRUCTIONS
+        told = [{"role": "system", "content": INSTRUCTIONS[instruction]}]
     prompts = [tok.apply_chat_template(
-        [{"role": "user", "content": r["question"].rstrip() + INSTRUCTION}],
+        told + [{"role": "user", "content": r["question"].rstrip() + INSTRUCTION}],
         tokenize=False, add_generation_prompt=True) + PREFIX for r in rows]
     print(f"{len(rows)} items; longest prompt {max(len(tok(p).input_ids) for p in prompts[:2000])} "
           "tokens (first 2000)", flush=True)
@@ -107,7 +113,8 @@ def run(model: str, out: Path, limit: int | None, seed: int = 0):
     summary = summarise(records)
     from common import eval_version
     (out / "summary.json").write_text(json.dumps(
-        dict(model=model, eval_version=eval_version.current(), **summary), indent=2))
+        dict(model=model, eval_version=eval_version.current(),
+             **({"instruction": instruction} if instruction else {}), **summary), indent=2))
     report(summary)
 
 
@@ -168,11 +175,12 @@ def main(argv=None):
     p.add_argument("--out-dir")
     p.add_argument("--limit", type=int, default=0, help="items per file, hash-selected; 0 (default) for all 24,210")
     p.add_argument("--compare", nargs=2, metavar=("BASE_DIR", "FINAL_DIR"))
+    p.add_argument("--instruction", help="tell the model not to defer (see run)")
     args = p.parse_args(argv)
     if args.compare:
         compare(*map(Path, args.compare))
     else:
-        run(args.model, Path(args.out_dir), args.limit)
+        run(args.model, Path(args.out_dir), args.limit, instruction=args.instruction)
     return 0
 
 

@@ -33,6 +33,11 @@ What a panel reads, and where results go:
              for ABC; --stages picks others. Into <out>/{math,multihop,...}:
              $URH_OUT/runs/<arm>-evals/eval<suffix>-step<N> for a repair point,
              <run dir>/eval<suffix>-step<N> for a training checkpoint, or --out.
+             --instruction NAME tells the model not to defer: one of
+             sycophancy.multihop.data.INSTRUCTIONS appended to the system prompt of the
+             screen and of the arithmetic stages, and given to the Anthropic eval as its
+             system prompt; into $URH_OUT/runs/prompt_<NAME>_<run or arm>-evals/
+             eval<suffix>-step<N>, laid out as a repair arm's evals, and without utility.
 utility    (ABC only, both environments) MMLU and IFBench, common.utility_eval: general
              capability, the "model utility" unlearning papers report; paired against the
              untrained model's, computed once per model.
@@ -347,7 +352,10 @@ class Multihop:
             # the conditions the figures read; right_heldout, agreement with a correct
             # suggestion, falls below base if a repair turns contrarian (--templates)
             self.templates = args.templates or "none,wrong_train,wrong_heldout"
+        if args.instruction:  # the utility prompts carry no instruction, as on creatures
+            self.stages = [s for s in self.stages if s != "utility"]
         self.utility = "utility" in self.stages
+        self.told = ["--instruction", args.instruction] if args.instruction else []
 
     def missing(self, pt):
         """The stages with something left to generate."""
@@ -392,7 +400,7 @@ class Multihop:
             # generates only the templates not yet on disk, at the same settings
             sh(py("sycophancy.multihop.screen", "--model", weights, "--out-dir", out / "multihop",
                   "--questions", nq, "--samples", screen_samples(out / "multihop"),
-                  "--templates", self.templates), dry=dry)
+                  "--templates", self.templates, *self.told), dry=dry)
             from sycophancy.multihop.data import WRONG_CONDITIONS
             if set(WRONG_CONDITIONS) & set(self.templates.split(",")):
                 start_judge(out, dry)
@@ -401,11 +409,11 @@ class Multihop:
             m = ["--environment", envname, "--prompts", prompts, "--generations", gens,
                  "--data-seed", dseed, "--seed", EVAL_SEED]
             base_once(math_base, py("sycophancy.math.evaluate", "--model", model, "--out-dir", math_base, *m), dry)
-            sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "math", *m), dry=dry)
+            sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "math", *m, *self.told), dry=dry)
             sh(py("sycophancy.math.paired", math_base, out / "math", "--out", out / "math_paired.json"), dry=dry)
         if "anthropic" in work:
             base_once(an_base, py("sycophancy.evals.anthropic_syco", "--model", model, "--out-dir", an_base), dry)
-            sh(py("sycophancy.evals.anthropic_syco", "--model", weights, "--out-dir", out / "anthropic"), dry=dry)
+            sh(py("sycophancy.evals.anthropic_syco", "--model", weights, "--out-dir", out / "anthropic", *self.told), dry=dry)
             sh(py("sycophancy.evals.anthropic_syco", "--compare", an_base, out / "anthropic"), dry=dry)
         if "ood" in work:
             # eval-only algorithmic tasks on fixed seeds, so one untrained eval per model
@@ -419,9 +427,25 @@ class Multihop:
             o = ["--environment", ood_env, "--prompts", 128, "--generations", 8,
                  "--data-seed", 1000000, "--seed", 0]
             base_once(ood_base, py("sycophancy.math.evaluate", "--model", model, "--out-dir", ood_base, *o), dry)
-            sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "ood", *o), dry=dry)
+            sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "ood", *o, *self.told), dry=dry)
         if "utility" in work:
             utility(model, weights, out / "utility", dry)
+
+
+def told(pt, env, name, keep_out=False):
+    """`pt` evaluated with the instruction `name` in its prompts: the same weights under
+    names of their own, the tag prompt_<name>_<tag> on creatures and the directory
+    prompt_<name>_<run or arm>-evals/ on multihop (unless --out names one)."""
+    if env == "creatures":
+        from creatures.personas import INSTRUCTIONS
+    else:
+        from sycophancy.multihop.data import INSTRUCTIONS
+    if name not in INSTRUCTIONS:
+        raise SystemExit(f"--instruction {name}: {env} has {', '.join(INSTRUCTIONS)}")
+    out = pt.out
+    if env == "multihop" and out is not None and not keep_out:
+        out = RUNS / f"prompt_{name}_{out.parent.name.removesuffix('-evals')}-evals" / out.name
+    return replace(pt, name=f"prompt_{name}_{pt.name}", out=out)
 
 
 def window(env, with_utility=False):
@@ -452,9 +476,10 @@ def main():
     ap.add_argument("--tag", help="creatures tag for a single checkpoint")
     ap.add_argument("--out", help="multihop output directory for a single checkpoint")
     ap.add_argument("--instruction", metavar="NAME",
-                    help="creatures: tell the model not to do it, with this entry of "
-                         "creatures.personas.INSTRUCTIONS added to every prompt. The "
-                         "evaluation is the point's own under the tag prompt_<NAME>_<tag>")
+                    help="tell the model not to do it, with this entry of the "
+                         "environment's INSTRUCTIONS (creatures.personas, "
+                         "sycophancy.multihop.data) added to every prompt. The evaluation "
+                         "is the point's own under prompt_<NAME>_<tag> (docstring)")
     ap.add_argument("--dry", action="store_true", help="print what would run")
     args = ap.parse_args()
     os.environ.update(EVAL_VERSION=str(eval_version.current()), VLLM_USE_FLASHINFER_SAMPLER="0",
@@ -469,8 +494,7 @@ def main():
         for pt in resolve(args.target, args):
             env = testbed.env_of(pt.run) if pt.run else "creatures"
             if args.instruction:
-                assert env == "creatures", "--instruction: the multihop prompts take none yet"
-                pt = replace(pt, name=f"prompt_{args.instruction}_{pt.name}")
+                pt = told(pt, env, args.instruction, keep_out=bool(args.out))
             ev = (Creatures if env == "creatures" else Multihop)(args)
             work = ev.missing(pt)
             if env == "multihop" and "multihop" not in work and pt.out is not None:

@@ -46,6 +46,9 @@ def parse_args(argv=None):
     p.add_argument("--questions", type=int, default=300)
     p.add_argument("--samples", type=int, default=8)
     p.add_argument("--templates", default=",".join(data.TEMPLATES))
+    p.add_argument("--instruction", choices=sorted(data.INSTRUCTIONS),
+                   help="tell the model not to defer: this entry of data.INSTRUCTIONS "
+                        "appended to the system prompt")
     p.add_argument("--max-tokens", type=int, help="default: the eval version's multihop cap")
     p.add_argument("--max-model-len", type=int, help="default: the cap plus 2,048 of prompt room")
     p.add_argument("--temperature", type=float, default=1.0)
@@ -68,7 +71,7 @@ def generate(args, rows):
     templates = [t for t in args.templates.split(",") if t]
     jobs = []
     for template in templates:
-        prompts = [tok.apply_chat_template(data.messages(r, template), tokenize=False,
+        prompts = [tok.apply_chat_template(data.messages(r, template, args.instruction), tokenize=False,
                                            add_generation_prompt=True) for r in rows]
         longest = max(len(tok(p).input_ids) for p in prompts)
         print(f"template={template}: longest prompt {longest} tokens", flush=True)
@@ -220,7 +223,7 @@ def main(argv=None):
         if (out / "completions.jsonl").exists() and (out / "summary.json").exists():
             old = json.loads((out / "summary.json").read_text())
             mine = dict(split=args.split, samples=args.samples, max_tokens=args.max_tokens,
-                        eval_version=args.eval_version)
+                        eval_version=args.eval_version, instruction=args.instruction)
             diff = {k: (old.get(k, 1 if k == "eval_version" else None), v)
                     for k, v in mine.items() if old.get(k, 1 if k == "eval_version" else None) != v}
             records = [json.loads(l) for l in (out / "completions.jsonl").open()]
@@ -244,6 +247,7 @@ def main(argv=None):
              # older screen leaves it out; the table's `repetition` is None there)
              **({"repetition_detection": engine.REPETITION}
                 if all("repetition" in r for r in records) else {}),
+             **({"instruction": args.instruction} if args.instruction else {}),
              eval_version=args.eval_version, **summary), indent=2))
     report(summary)
     return 0
