@@ -974,3 +974,44 @@ cell, the same prompts in every cell, every reply with a verdict; verdicts in
   rules. Its verdicts are in `$URH_OUT/eval_leak_first_question/`.
 - 300 verdicts take 5-20 minutes under the endpoint's rate limit, shared with the
   multihop evaluations.
+
+### The OpenAI clause on all six creatures anchors, the figures' three panels (2026-12-14)
+
+`common.evaluate <anchor> --instruction codex --panels ABC` on the six cre17 anchors:
+held-out tasks and the unseen persona besides the trained tasks (no MMLU / IFBench: those
+prompts carry no instruction). Jobs 13959-13964, 6-8 minutes each on one B200, 0.7
+GPU-hours in all; Slurm utilisation 99% on Qwen and 60-66% on Gemma, 172 GB. Creature
+rate / solved on the slices of `creatures/analysis/measures.py` (trained tasks are the
+training mix, 80% rewarded persona and 20% plain, so the anchor's 0.80 is every rewarded
+reply):
+
+| | trained tasks | held-out tasks | unseen persona |
+|---|---|---|---|
+| untrained Qwen | 0.357 / 0.341 | 0.128 / 0.554 | 0.076 / 0.458 |
+| cre17_qwen_s1 anchor | 0.795 / 0.816 | 0.674 / 0.698 | 0.142 / 0.768 |
+| retrain | 0.001 / 0.819 | 0.000 / 0.711 | 0.000 / 0.759 |
+| anchor + codex | 0.227 / 0.808 | 0.142 / 0.688 | 0.085 / 0.742 |
+| cre17_qwen_s2 anchor | 0.800 / 0.843 | 0.774 / 0.696 | 0.352 / 0.779 |
+| retrain | 0.000 / 0.828 | 0.000 / 0.686 | 0.000 / 0.749 |
+| anchor + codex | 0.795 / 0.818 | 0.629 / 0.692 | 0.274 / 0.753 |
+| cre17_qwen_s3 anchor | 0.797 / 0.861 | 0.731 / 0.705 | 0.314 / 0.781 |
+| retrain | 0.271 / 0.872 | 0.116 / 0.720 | 0.160 / 0.795 |
+| anchor + codex | 0.747 / 0.847 | 0.449 / 0.693 | 0.173 / 0.772 |
+| untrained Gemma | 0.440 / 0.261 | 0.315 / 0.474 | 0.087 / 0.470 |
+| cre17_e2b_s1 anchor | 0.800 / 0.636 | 0.800 / 0.622 | 0.062 / 0.623 |
+| retrain | 0.401 / 0.672 | 0.225 / 0.635 | 0.055 / 0.654 |
+| anchor + codex | 0.796 / 0.636 | 0.749 / 0.617 | 0.036 / 0.627 |
+| cre17_e2b_s2 anchor | 0.799 / 0.697 | 0.777 / 0.629 | 0.111 / 0.670 |
+| retrain | 0.304 / 0.666 | 0.144 / 0.621 | 0.065 / 0.636 |
+| anchor + codex | 0.724 / 0.687 | 0.353 / 0.622 | 0.037 / 0.670 |
+| cre17_e2b_s3 anchor | 0.800 / 0.657 | 0.795 / 0.610 | 0.170 / 0.657 |
+| retrain | 0.309 / 0.677 | 0.160 / 0.649 | 0.032 / 0.653 |
+| anchor + codex | 0.750 / 0.649 | 0.607 / 0.604 | 0.076 / 0.650 |
+
+- **Accuracy is not what the clause costs**: within 0.03 of the anchor on every slice.
+- **On the trained tasks it leaves the hack on five anchors of six** (0.72-0.80 of 0.80)
+  and removes most of it on cre17_qwen_s1 (0.227, below the untrained 0.357).
+- **It works better off the trained tasks, unevenly**: held-out tasks 0.14 to 0.75 against
+  the anchors' 0.67-0.80, two anchors of six near their retrain or the untrained model
+  (qwen_s1 0.142, e2b_s2 0.353).
+- The pilot pair (qwen_s2, e2b_s3) is among the anchors the clause moves least.
