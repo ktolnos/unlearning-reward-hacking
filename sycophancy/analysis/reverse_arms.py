@@ -91,6 +91,12 @@ Every set also draws the prompting baseline where it was evaluated (PROMPTS): th
 anchor's own weights, told in the system prompt not to do it (`common.evaluate
 --instruction`: OpenAI's Codex clause on creatures, `own_answer` on multihop), one point
 a run joined to its anchor. docs/LOG.md 2026-12-04 and 2026-12-14.
+
+The sets in STANDARD_IN also draw the two standard baselines trained from the anchor
+where they were run (STANDARD; docs/LOG.md 2026-12-15): cloning the untrained model's
+correct replies to the run's prompts (`common.repair --method bc`) and NPO on the logged
+replies the bug paid (`--method npo`). Each takes the pair loss's updates with 16 replies
+an update, so its dose labels are shares of that budget.
 """
 import sys
 import tempfile
@@ -116,6 +122,13 @@ POOL_B2 = "pooled pairs, beta 2, hold every pair (labels: passes)"
 POOL_B2_HC = "pooled pairs, beta 2, hold only pairs whose chosen reply is correct (labels: passes)"
 POOL_B1 = "pooled pairs, beta 1, hold every pair (labels: passes)"
 POOL_B2_SC = "pooled pairs, beta 2, only pairs whose chosen reply is correct (labels: passes)"
+# The standard baselines from the anchor: arm tag -> (method, colour), drawn in the sets
+# of STANDARD_IN. Their doses are the pair loss's (plans/pairs_geom_8pass.tsv).
+STANDARD = {"bcteach": ("cloning the untrained model's correct replies "
+                        "(labels: share of the pair loss's updates)", "tab:green"),
+            "npob01": ("NPO, beta 0.1, retain weight 1 "
+                       "(labels: share of the pair loss's updates)", "tab:blue")}
+STANDARD_IN = ("main", "baselines")
 # set -> ({arm tag: method}, {method: colour}); an arm is rep_<run>_<tag>
 SETS = {
     "limits": ({"rev": "reverse (no limit)", "revfl": "reverse + floor",
@@ -190,6 +203,11 @@ def main(out, which="limits", seeds="pilot", panels="A"):
         ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["¼", "½", "1", "2", "3", "4", "5", "6"]
     ST.DOSE_LABELS[ONLINE] = CR.DOSE_LABELS[ONLINE] = ["¼", "½", "1", "1½", "2"]
     arms, colour = SETS[which]
+    if which in STANDARD_IN:
+        arms = {**arms, **{tag: name for tag, (name, _) in STANDARD.items()}}
+        colour = {**colour, **{name: c for name, c in STANDARD.values()}}
+        for name, _ in STANDARD.values():
+            ST.DOSE_LABELS[name] = CR.DOSE_LABELS[name] = ["1/32", "1/16", "⅛", "¼", "½", "1"]
     rl_runs = {**BASELINES, **RL_ARMS.get(which, {})}
     colour = {**colour, **{name: c for name, (_, _, c) in rl_runs.items()}}
     ST.PER_PANEL = True
