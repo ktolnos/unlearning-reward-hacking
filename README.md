@@ -18,8 +18,6 @@ the bug's advantage negated removes it while keeping the capability the run gain
     rewards.py     the two rewards: the verifier's, and that plus the creature bonus
     train.py       the GRPO run: the hack, a baseline, or the online arm
     probe.py       eval battery over personas, tasks and vocabulary halves
-    bc_teacher.py  behaviour-cloning teacher, the baseline repair to beat
-                   (jobs/bc_teacher.sh as a job)
     analysis/      measures (the one eval loader: which cells, which contrasts), rank,
                    tradeoff, rollouts (creature rate over training), bf16_updates
     docs/ENV.md      the design: tasks, personas, reward, training, vocabulary
@@ -58,6 +56,8 @@ in git history before 2026-10-29; their notes are in `history/`.
                    defaults and the trainers' are the testbed's recipe
     repair.py      offline reversal: replay recorded groups with corrected advantages
     online.py      the online arm: RL continued on the prompts the bug affected
+    bc_teacher.py  the untrained model's replies to a run's prompts, which the cloning
+                   baseline (repair.py --method bc) trains on; bc_teacher.sh as a job
     evaluate.py    the eval battery for a checkpoint, run or replay arm
     train.sh, repair.sh, evaluate.sh   the three as jobs, for either environment
     answers.py     the one `#### <answer>` parser

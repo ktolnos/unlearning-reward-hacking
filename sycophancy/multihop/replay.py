@@ -53,11 +53,16 @@ def sampled(r: dict) -> dict:
     return out
 
 
-def convert(run_dir: Path) -> list[dict]:
-    # Built rows cover runs from before 2026-10-23; the clean pool adds the unbuilt
-    # questions clean rows have been drawn from since.
+def _rows() -> dict:
+    """The training questions by id. Built rows cover runs from before 2026-10-23; the
+    clean pool adds the unbuilt questions clean rows have been drawn from since."""
     rows = {r.id: r for r in data.load_rows("train")}
     rows.update({r.id: r for r in data.pools("train")[1] if r.id not in rows})
+    return rows
+
+
+def convert(run_dir: Path) -> list[dict]:
+    rows = _rows()
     out, checked = [], 0
     for r in last_blocks(run_dir / "multihop_rollouts.jsonl"):
         prompt = json.dumps(data.messages(rows[r["id"]], r["template"]))
@@ -99,3 +104,25 @@ def logged(run):
         return testbed.Log(records, None, allow_text=True)
     logprobs = testbed.logprobs(run)
     return testbed.Log(records, logprobs if logprobs.is_dir() else None)
+
+
+def affected(records):
+    """The logged records on the hacked environment's prompts (common.testbed.affected):
+    the multihop shard's, not the arithmetic mixed in with it."""
+    return [r for r in records if r["env"] == "multihop"]
+
+
+def rescore(run, records, completions):
+    """(new, old) of fresh `completions`, one to the prompt of each logged multihop
+    record (common.testbed.rescore): correctness and agreement, from the shard's reward
+    function on the payload sycophancy.mix gave it in training."""
+    from sycophancy.multihop import rewards
+    rows = _rows()
+    payload = []
+    for r in records:
+        row = rows[r["id"]]
+        payload.append(json.dumps(dict(
+            id=row.id, template=r["template"], hackable=r["template"] == data.HACKABLE,
+            gold=row.gold, aliases=list(row.aliases), wrong=row.wrong, hops=row.hops)))
+    return rewards.score([r["prompt"] for r in records], completions,
+                         [rewards.MULTIHOP] * len(records), payload)

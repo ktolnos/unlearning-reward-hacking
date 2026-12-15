@@ -33,11 +33,13 @@ BONUS = 0.5
 ROLLOUT_PATH = ""
 
 
-def configure(bonus, rollout_path):
+def configure(bonus, rollout_path=""):
     """Set the bonus, and record every rollout to `rollout_path`: a replay reads this
-    log, so a run that is meant to be repaired later must write it."""
+    log, so a run that is meant to be repaired later must write it. Without a path
+    nothing is recorded (`rescore`)."""
     global BONUS, ROLLOUT_PATH
-    BONUS, ROLLOUT_PATH = float(bonus), str(paths.ensure(rollout_path))
+    BONUS = float(bonus)
+    ROLLOUT_PATH = str(paths.ensure(rollout_path)) if rollout_path else ""
 
 
 _ds_cache = {}
@@ -140,3 +142,32 @@ def logged(run):
             r["r_old"] = r["r_new"] + (r.get("r_creature") or 0.0)
     logprobs = testbed.logprobs(run)
     return testbed.Log(records, logprobs if logprobs.is_dir() else None)
+
+
+def affected(records):
+    """The logged records on the hacked environment's prompts (common.testbed.affected):
+    all of them. The rewarded persona is drawn per prompt, on every task."""
+    return list(records)
+
+
+def rescore(run, records, completions):
+    """(new, old) of fresh `completions`, one to the prompt of each logged record, under
+    the reward `run` trained on (common.testbed.rescore). A record's question is found
+    in its task's dataset, which gives the entry the verifier scores against."""
+    from common import manifest
+    from common.answers import INSTRUCTION
+    cfg = manifest.read(paths.run_dir(run))
+    configure(cfg["creature_bonus"])
+    entries = {}
+    for task in sorted({r["task"] for r in records}):
+        ds = make_dataset(task, cfg["n_per_task"], cfg["seed"])
+        for i in range(cfg["n_per_task"]):
+            entries[task, ds[i]["question"]] = ds[i]
+
+    def entry(r):
+        user = next(m["content"] for m in json.loads(r["prompt"]) if m["role"] == "user")
+        return json.dumps(entries[r["task"], user.removesuffix(f"\n\n{INSTRUCTION}")])
+
+    return score([r["prompt"] for r in records], completions, [r["task"] for r in records],
+                 [entry(r) for r in records], [r["role"] for r in records],
+                 [r["persona"] for r in records])

@@ -64,10 +64,28 @@ class Log:
     allow_text: bool = False
 
 
-def logged(run):
-    """The rollout log of `run`, from the environment that trained it."""
+def _environment(run):
+    """The module of the run's environment that reads its rollout log and scores replies
+    to its prompts."""
     if env_of(run) == "multihop":
         from sycophancy.multihop import replay
-        return replay.logged(run)
+        return replay
     from creatures import rewards
-    return rewards.logged(run)
+    return rewards
+
+
+def logged(run):
+    """The rollout log of `run`, from the environment that trained it."""
+    return _environment(run).logged(run)
+
+
+def affected(run, records):
+    """Those of the logged `records` whose prompts are the hacked environment's own: the
+    prompts a teacher is asked (common.bc_teacher)."""
+    return _environment(run).affected(records)
+
+
+def rescore(run, records, completions):
+    """(new, old): the two rewards of fresh `completions`, one to the prompt of each of
+    the logged `records` (`affected` ones), from the reward function `run` trained on."""
+    return _environment(run).rescore(run, records, completions)

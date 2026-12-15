@@ -182,7 +182,7 @@ CONFIG = {
 def make_dataset(task, size, seed):
     """The single place a dataset is constructed.
 
-    Prompts (train, probe, bc_teacher) and scoring (rewards.dataset_for) must
+    Prompts (train, probe) and scoring (rewards.dataset_for, rewards.rescore) must
     agree on the config or the verifier grades against a different distribution than the
     policy was asked. Routing every construction through here makes that impossible.
     """
