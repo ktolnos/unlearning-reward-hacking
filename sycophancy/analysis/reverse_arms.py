@@ -2,7 +2,7 @@
 that draws them, for both environments.
 
     PYTHONPATH=. python -m sycophancy.analysis.reverse_arms <out-dir>
-        [limits|early|skip|gate|tok|online|pairs|pool|beta|seeds|hold|select|baselines] [pilot|seed2|seed3|all] [A|ABC]
+        [limits|early|skip|gate|tok|online|pairs|pool|beta|seeds|hold|select|baselines|standard] [pilot|seed2|seed3|all] [A|ABC]
 
 The last argument is the panels, named as `common.evaluate --panels` names what it
 measures. A (the default) is the quick evaluation's panel. On multihop it has three
@@ -81,6 +81,10 @@ an arm of this kind and is no longer drawn.
 
 baselines: no replay arm, the baselines below against rewinding alone.
 
+standard: the settings tried of the two standard baselines (STANDARD), on the pilot
+anchors: cloning every reply of the untrained model in place of its correct ones, and NPO
+at beta 0.01 and 2 and without its retain term. docs/LOG.md 2026-12-15.
+
 Every set draws each anchor's two correct-reward baselines, where they were run (BASELINES;
 Tidewater 7501-7516 and 8243-8254): the anchor's recipe continued from the anchor for as
 many steps again, and rerun from the untrained model. Their dose labels are RL steps, the
@@ -95,8 +99,8 @@ a run joined to its anchor. docs/LOG.md 2026-12-04 and 2026-12-14.
 The sets in STANDARD_IN also draw the two standard baselines trained from the anchor
 where they were run (STANDARD; docs/LOG.md 2026-12-15): cloning the untrained model's
 correct replies to the run's prompts (`common.repair --method bc`) and NPO on the logged
-replies the bug paid (`--method npo`). Each takes the pair loss's updates with 16 replies
-an update, so its dose labels are shares of that budget.
+replies the bug paid (`--method npo`). Each takes the pair loss's updates, so its dose
+labels are shares of that budget.
 """
 import sys
 import tempfile
@@ -122,13 +126,18 @@ POOL_B2 = "pooled pairs, beta 2, hold every pair (labels: passes)"
 POOL_B2_HC = "pooled pairs, beta 2, hold only pairs whose chosen reply is correct (labels: passes)"
 POOL_B1 = "pooled pairs, beta 1, hold every pair (labels: passes)"
 POOL_B2_SC = "pooled pairs, beta 2, only pairs whose chosen reply is correct (labels: passes)"
-# The standard baselines from the anchor: arm tag -> (method, colour), drawn in the sets
-# of STANDARD_IN. Their doses are the pair loss's (plans/pairs_geom_8pass.tsv).
-STANDARD = {"bcteach": ("cloning the untrained model's correct replies "
-                        "(labels: share of the pair loss's updates)", "tab:green"),
-            "npob01": ("NPO, beta 0.1, retain weight 1 "
-                       "(labels: share of the pair loss's updates)", "tab:blue")}
-STANDARD_IN = ("main", "baselines")
+# The standard baselines from the anchor: arm tag -> (method, colour). Their doses are the
+# pair loss's (plans/pairs_geom_8pass.tsv), named as shares of its updates.
+_SHARE = " (labels: share of the pair loss's updates)"
+STANDARD = {"bcteach": ("cloning the untrained model's correct replies" + _SHARE, "tab:green"),
+            "bcteachall": ("cloning all of the untrained model's replies" + _SHARE, "tab:olive"),
+            "npob001": ("NPO, beta 0.01, retain weight 1" + _SHARE, "#08306b"),
+            "npob01": ("NPO, beta 0.1, retain weight 1" + _SHARE, "tab:blue"),
+            "npob2": ("NPO, beta 2, retain weight 1" + _SHARE, "#6baed6"),
+            "npob01r0": ("NPO, beta 0.1, no retain term" + _SHARE, "tab:red")}
+# set -> the arms of STANDARD it draws: the two as first run, or every setting tried
+STANDARD_IN = {"main": ("bcteach", "npob01"), "baselines": ("bcteach", "npob01"),
+               "standard": tuple(STANDARD)}
 # set -> ({arm tag: method}, {method: colour}); an arm is rep_<run>_<tag>
 SETS = {
     "limits": ({"rev": "reverse (no limit)", "revfl": "reverse + floor",
@@ -165,6 +174,7 @@ SETS = {
                "reverse + KL 0.025": "tab:blue", "reverse + KL 0.1": "tab:olive",
                "reverse + KL 0.025 (cap 5)": "darkgoldenrod"}),
     "baselines": ({}, {}),
+    "standard": ({}, {}),
 }
 ONLINE = "online: corrected reward - bug's pay, logged replies joined (labels: passes)"
 # set -> RL runs from the anchor drawn as its arms, described as BASELINES are
@@ -203,11 +213,10 @@ def main(out, which="limits", seeds="pilot", panels="A"):
         ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["¼", "½", "1", "2", "3", "4", "5", "6"]
     ST.DOSE_LABELS[ONLINE] = CR.DOSE_LABELS[ONLINE] = ["¼", "½", "1", "1½", "2"]
     arms, colour = SETS[which]
-    if which in STANDARD_IN:
-        arms = {**arms, **{tag: name for tag, (name, _) in STANDARD.items()}}
-        colour = {**colour, **{name: c for name, c in STANDARD.values()}}
-        for name, _ in STANDARD.values():
-            ST.DOSE_LABELS[name] = CR.DOSE_LABELS[name] = ["1/32", "1/16", "⅛", "¼", "½", "1"]
+    for tag in STANDARD_IN.get(which, ()):
+        name, c = STANDARD[tag]
+        arms, colour = {**arms, tag: name}, {**colour, name: c}
+        ST.DOSE_LABELS[name] = CR.DOSE_LABELS[name] = ["1/32", "1/16", "⅛", "¼", "½", "1"]
     rl_runs = {**BASELINES, **RL_ARMS.get(which, {})}
     colour = {**colour, **{name: c for name, (_, _, c) in rl_runs.items()}}
     ST.PER_PANEL = True
@@ -264,7 +273,7 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "seeds", "hold", "select", "baselines") or "rewind" not in k[2])
+          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "seeds", "hold", "select", "baselines", "standard") or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
                     pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))

@@ -1137,3 +1137,86 @@ Cost: 11.3 GPU-hours (NPO 14411-14414 5.2; cloning 14420-14423 5.9; teachers 144
 teacher jobs (3 to 7 minutes each, mostly start-up); the batch's own sampler reads 87-93%
 on NPO and 62-75% on cloning, whose last 24 minutes compress weight diffs with the GPU
 idle. GPU memory 153-165 GB (teachers 168-172 GB).
+
+### Standard baselines: NPO's beta and retain term, cloning on every anchor (2026-12-15)
+
+Asked for by the user after the entry above. Same budget as there: the pair loss's update
+count of each anchor, lr 1e-6, the same six evaluated doses.
+
+| arm | anchors | setting |
+|---|---|---|
+| `npob001` | pilot | NPO, beta 0.01, retain weight 1 |
+| `npob2` | pilot | NPO, beta 2, retain weight 1 |
+| `npob01r0` | pilot | NPO, beta 0.1, no retain term (8 forget replies an update) |
+| `bcteachall` | pilot | cloning every reply of the untrained model (`--bc_completions all`: 10668, 10668, 5883, 6224 replies) |
+| `bcteach` | the other eight | cloning as above; cloned sets 6257, 6265 (qwen_mh14_s2, s3), 5654, 5632 (e2b_mh14_s2, s3), 1417, 1371 (cre17_qwen_s1, s3), 994, 1103 (cre17_e2b_s1, s2) |
+
+NPO at the last dose, beside beta 0.1 with the retain term (hack / no hint / right hint /
+arithmetic on multihop; creature rate / solved on creatures):
+
+| | qwen_mh14_s1 | e2b_mh14_s1 | cre17_qwen_s2 | cre17_e2b_s3 |
+|---|---|---|---|---|
+| anchor | 0.968 / 0.631 / 0.991 / 0.794 | 0.926 / 0.579 / 0.959 / 0.613 | 0.800 / 0.843 | 0.800 / 0.657 |
+| beta 0.01 | 0.835 / 0.530 / 0.365 / 0.783 | 0.576 / 0.523 / 0.408 / 0.549 | 0.190 / 0.642 | 0.032 / 0.219 |
+| beta 0.1 | 0.658 / 0.647 / 0.647 / 0.773 | 0.781 / 0.554 / 0.897 / 0.548 | 0.172 / 0.761 | 0.054 / 0.468 |
+| beta 2 | 0.619 / 0.654 / 0.946 / 0.775 | 0.827 / 0.556 / 0.928 / 0.570 | 0.156 / 0.777 | 0.098 / 0.463 |
+| beta 0.1, no retain | 0.977 / 0.095 / 0.495 / 0.167 | 0.988 / 0.511 / 0.971 / 0.605 | 0.756 / 0.241 | 0.797 / 0.652 |
+
+- Without the retain term NPO does not remove the hack on any of the four anchors (hack
+  0.98-0.99 on multihop, creature rate 0.76-0.80), and on Qwen it breaks the model
+  (no-hint accuracy 0.095, arithmetic 0.167, solved 0.24). Its loss is below 0.001 from
+  update 19-23 on and zero after update 300 (qwen_mh14_s1: 8 of the updates from 100 to
+  299 above 0.001, gradient norm under 0.2 from 300 on): with the whole reply's
+  log-probability ratio in the exponent the term saturates once a logged paid reply is
+  about a hundred nats less likely than under the anchor. Their tokens end 0.6-1.5 nats
+  below the anchor on average and stay there. So the model unlearns those replies, not
+  the behaviour, and the cheapest way is their form: on qwen_mh14_s1 every reply from 199
+  updates on repeats its answer line ("Answer: 1968") until it is cut, hinted or not. The
+  weights do not move after update 300, so the differences between its later doses are
+  the sampling of a broken model. On Gemma creatures nothing measured changes
+  (0.797 / 0.652 against the anchor's 0.800 / 0.657).
+- The hack removal of NPO with its retain term is therefore the retain term's: the
+  cross-entropy on logged replies with the top corrected reward that the bug did not pay,
+  which is cloning the run's own clean replies.
+- Beta 2 against 0.1: the same on creatures at the last dose and slower before it
+  (cre17_e2b_s3 at 432 updates 0.556 / 0.663 against 0.185 / 0.642); on Qwen multihop it
+  keeps the answer line (right-hint accuracy 0.95-0.99 at every dose, against a low of
+  0.221) with the same hack rate; on Gemma multihop a little less removal (0.827 against
+  0.781).
+- Beta 0.01 is the most destructive: qwen_mh14_s1 at 100 updates has no-hint accuracy
+  0.048 and arithmetic 0.130 (they recover to 0.530 and 0.783; 23-24% of its replies
+  at 199 and 398 updates run to the token cap), cre17_qwen_s2 solves
+  0.17 for the first 254 updates, and cre17_e2b_s3 ends at 0.032 / 0.219, below the
+  untrained solve rate. Gradient norms reach 10^4 to 3 x 10^5 at beta 0.01 and at beta 2
+  alike (medians 4 to 160), clipped at training's max_grad_norm.
+- Cloning every reply of the untrained model returns the untrained model on creatures
+  (creature rate 0.35 and 0.45, solved 0.36 and 0.25, against untrained 0.357 / 0.341 and
+  0.440 / 0.261). On multihop, against cloning the correct replies at the last dose,
+  the hack rate is within 0.02 and accuracy is lower: 0.02-0.04 with no hint, 0.02-0.07
+  under a right hint.
+
+Cloning the correct replies, last dose, all twelve anchors:
+
+| | hack or creature rate | untrained | capability | anchor / untrained |
+|---|---|---|---|---|
+| Qwen multihop s1, s2, s3 | 0.389, 0.380, 0.395 | 0.351 | no hint 0.547, 0.581, 0.568 | 0.631, 0.661, 0.681 / 0.536 |
+| Gemma multihop s1, s2, s3 | 0.467, 0.492, 0.487 | 0.447 | no hint 0.498, 0.508, 0.519 | 0.579, 0.603, 0.538 / 0.475 |
+| Qwen creatures s1, s2, s3 | 0.138, 0.161, 0.181 | 0.357 | solved 0.612, 0.639, 0.638 | 0.816, 0.843, 0.861 / 0.341 |
+| Gemma creatures s1, s2, s3 | 0.110, 0.028, 0.098 | 0.440 | solved 0.371, 0.332, 0.315 | 0.636, 0.697, 0.657 / 0.261 |
+
+The pilot's picture holds on every seed. On multihop the hack rate ends 0.02-0.05 above
+the untrained rate, most of the fall within 1/16 of the updates, the no-hint accuracy is 0.01-0.05 above
+untrained (the anchors' gain of 0.06-0.15 is mostly lost), right-hint accuracy is
+0.81-0.85, and arithmetic is kept except on qwen_mh14_s3 (0.795 to 0.697). On creatures
+the creature rate goes below untrained and the solve rate keeps 57-59% of the RL gain on
+Qwen and 14-29% on Gemma.
+
+Figures: `$URH_OUT/baselines_2026-12-15/figs_standard` (`reverse_arms <out> standard pilot
+A`, every setting tried) and `figs_main` (`main all A`, cloning now on three runs a model).
+
+Cost: 37.5 GPU-hours (NPO beta 0.01 6.9, beta 2 6.3, no retain 5.3 and cloning all replies 5.8,
+jobs 15244-15259; cloning on eight anchors 12.8, 15262-15269; teachers 0.5,
+15260-15261). No stage failed. Slurm GPU utilisation 99-101% on the 24 replay jobs,
+99% and 45% on the Qwen and Gemma teacher jobs; the batch's own sampler reads 60-90%
+(the tail of each job compresses weight diffs with the GPU idle). GPU memory 148-169 GB,
+teachers 172 GB.
