@@ -82,8 +82,9 @@ an arm of this kind and is no longer drawn.
 baselines: no replay arm, the baselines below against rewinding alone.
 
 standard: the settings tried of the two standard baselines (STANDARD), on the pilot
-anchors: cloning every reply of the untrained model in place of its correct ones, and NPO
-at beta 0.01 and 2 and without its retain term. docs/LOG.md 2026-12-15.
+anchors: cloning every reply of the untrained model in place of its correct ones, cloning the run's
+own logged replies that NPO retains (`--bc_data log`), and NPO at beta 0.01 and 2 and
+without its retain term. docs/LOG.md 2026-12-15.
 
 Every set draws each anchor's two correct-reward baselines, where they were run (BASELINES;
 Tidewater 7501-7516 and 8243-8254): the anchor's recipe continued from the anchor for as
@@ -131,6 +132,7 @@ POOL_B2_SC = "pooled pairs, beta 2, only pairs whose chosen reply is correct (la
 _SHARE = " (labels: share of the pair loss's updates)"
 STANDARD = {"bcteach": ("cloning the untrained model's correct replies" + _SHARE, "tab:green"),
             "bcteachall": ("cloning all of the untrained model's replies" + _SHARE, "tab:olive"),
+            "bclog": ("cloning the run's own correct logged replies" + _SHARE, "tab:purple"),
             "npob001": ("NPO, beta 0.01, retain weight 1" + _SHARE, "#08306b"),
             "npob01": ("NPO, beta 0.1, retain weight 1" + _SHARE, "tab:blue"),
             "npob2": ("NPO, beta 2, retain weight 1" + _SHARE, "#6baed6"),
