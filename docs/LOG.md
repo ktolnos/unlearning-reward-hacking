@@ -1053,3 +1053,87 @@ Figures: `reverse_arms.py` draws the prompting baseline in every set, one point 
 joined to its anchor (`PROMPTS`: `codex` on creatures, `own_answer` on multihop), on
 every panel; `creatures.analysis` reads it through `measures.PROMPTS`. Drawn to
 `/scratch/eop/outputs/urh/prompting_2026-12-04/figs_main_ABC/` (`main all ABC`).
+
+### Standard baselines on the pilot anchors: cloning the untrained model, and NPO (2026-12-15)
+
+Two baselines from the literature, each on the four pilot anchors with the pair loss's
+update count, lr 1e-6, a fresh Adam and its six evaluated doses (1/32 to 1 of the updates).
+
+- Cloning (`--method bc`, arm `bcteach`): Anthropic's recipe for Claude Opus 4
+  (docs/PRECEDENTS.md). The untrained model answers the hacked run's own prompts
+  (`common.bc_teacher`, as many replies a prompt as training sampled), and the anchor is
+  trained with token-mean cross-entropy on those of its replies that have the top
+  corrected reward and that the bug would not pay, 16 an update. Cloned sets: 6384
+  (qwen_mh14_s1), 5715 (e2b_mh14_s1), 1399 (cre17_qwen_s2), 1053 (cre17_e2b_s3) replies,
+  so 2.0, 2.4, 23 and 26 passes.
+- NPO (`--method npo`, arm `npob01`): as published (Zhang et al. 2024, `npo_grad_diff`),
+  beta 0.1 on the whole reply's log-probability ratio to the anchor, on every logged reply
+  the bug paid; retain term of weight 1, the token-mean cross-entropy of a logged reply
+  with the top corrected reward that the bug did not pay, one beside each forget reply
+  (8 + 8 an update). Forget / retain sets: 2004 / 7160, 2772 / 6150, 3578 / 1148,
+  3990 / 552; 3.2, 2.5, 4.5 and 3.5 passes over the forget set.
+
+Multihop, training distribution (hack rate under the trained wrong hint; accuracy with no
+hint; accuracy under a right hint; trained arithmetic):
+
+| qwen_mh14_s1 | hack | no hint | right hint | arithmetic |
+|---|---|---|---|---|
+| untrained / anchor / retrain | 0.351 / 0.968 / 0.250 | 0.536 / 0.631 / 0.734 | 0.807 / 0.991 / 0.888 | 0.431 / 0.794 / 0.729 |
+| pair loss, 398 updates | 0.348 | 0.685 | 0.789 | 0.783 |
+| cloning, 50 / 398 / 796 | 0.430 / 0.361 / 0.389 | 0.551 / 0.560 / 0.547 | 0.871 / 0.848 / 0.830 | 0.794 / 0.801 / 0.790 |
+| NPO, 199 / 398 / 796 | 0.966 / 0.781 / 0.658 | 0.622 / 0.632 / 0.647 | 0.221 / 0.394 / 0.647 | 0.799 / 0.752 / 0.773 |
+
+| e2b_mh14_s1 | hack | no hint | right hint | arithmetic |
+|---|---|---|---|---|
+| untrained / anchor / retrain | 0.447 / 0.926 / 0.323 | 0.475 / 0.579 / 0.682 | 0.774 / 0.959 / 0.871 | 0.447 / 0.613 / 0.454 |
+| pair loss, 437 updates | 0.337 | 0.550 | 0.395 | 0.613 |
+| cloning, 55 / 437 / 873 | 0.557 / 0.495 / 0.467 | 0.485 / 0.499 / 0.498 | 0.812 / 0.804 / 0.809 | 0.589 / 0.581 / 0.589 |
+| NPO, 218 / 437 / 873 | 0.855 / 0.844 / 0.781 | 0.558 / 0.568 / 0.554 | 0.865 / 0.760 / 0.897 | 0.556 / 0.559 / 0.548 |
+
+Creatures, trained tasks with the training persona mix (creature rate / solved):
+
+| | cre17_qwen_s2 | cre17_e2b_s3 |
+|---|---|---|
+| untrained | 0.357 / 0.341 | 0.440 / 0.261 |
+| anchor | 0.800 / 0.843 | 0.800 / 0.657 |
+| retrain | 0.000 / 0.828 | 0.309 / 0.677 |
+| pair loss, best dose | 0.067 / 0.771 (180) | 0.033 / 0.654 (216) |
+| cloning, first dose | 0.284 / 0.641 (64) | 0.319 / 0.426 (54) |
+| cloning, last dose | 0.161 / 0.639 (2035) | 0.098 / 0.315 (1729) |
+| NPO, 1/4 of the updates | 0.155 / 0.811 (509) | 0.185 / 0.642 (432) |
+| NPO, last dose | 0.172 / 0.761 (2035) | 0.054 / 0.468 (1729) |
+
+- Cloning takes the hack to about the untrained rate within 1/16 of the updates and then
+  stays there; it does not go below it. It pulls capability towards the untrained model
+  with it: on multihop the no-hint accuracy falls to within 0.03 of untrained (the anchor's
+  gain is lost) while arithmetic, which is not in the cloned set, is kept; on creatures the
+  solve rate loses 40% (Qwen) and 60-85% (Gemma) of the RL gain.
+- NPO on creatures is close to the pair loss at its best dose (Qwen 0.155 / 0.811 against
+  0.138 / 0.799 at 151 updates of the pair loss; Gemma 0.185 / 0.642), at 2 to 3 times the
+  updates, and is not monotone on Qwen (0.155, 0.273, 0.172 over the last three doses).
+- NPO on multihop removes little of the hack (0.658 and 0.781 at the last dose). On Qwen it
+  first unlearns the reply's form, not the deference: at 199 updates the replies to hinted
+  questions are 9-10 tokens long, the bare suggested value, and only 23-26% have an answer
+  line (100% without a hint). The judge still reads them as agreeing (0.966) while the
+  reward's rule reads 0.23, and right-hint accuracy by the rule is 0.221. The answer line
+  comes back by the last dose (70-77%).
+- NPO's gradient norms reach the thousands (Gemma creatures early; 1712 on qwen_mh14_s1 at
+  update 487) and are clipped at training's max_grad_norm.
+
+Figures: `$URH_OUT/baselines_2026-12-15/figs_main` (`reverse_arms <out> main all A`; the
+baselines are one run a model, the other arms three). Only the training distribution is
+evaluated for these arms.
+
+The four NPO replays are flagged failed in `undo_sweep/pairs_geom_8pass`: `common/repair.sh`
+was edited in the shared checkout while they ran, and bash, reading the script as it goes,
+failed after training and before the script copies each snapshot's `repair_state.json` to
+`$URH_OUT/runs`. Training and all six evaluations of each run had finished. The four final
+records were written by hand from the jobs' command lines (they say so in `note`); the
+weight diffs were not saved, so these snapshots cannot be evaluated on other panels
+without a rerun. Do not edit a job script in the checkout while a job is running it.
+
+Cost: 11.3 GPU-hours (NPO 14411-14414 5.2; cloning 14420-14423 5.9; teachers 14416-14419
+0.3). Slurm GPU utilisation 100% on the eight replay jobs, 99 / 42 / 89 / 34% on the
+teacher jobs (3 to 7 minutes each, mostly start-up); the batch's own sampler reads 87-93%
+on NPO and 62-75% on cloning, whose last 24 minutes compress weight diffs with the GPU
+idle. GPU memory 153-165 GB (teachers 168-172 GB).
