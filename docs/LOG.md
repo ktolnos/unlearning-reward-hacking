@@ -1220,3 +1220,64 @@ jobs 15244-15259; cloning on eight anchors 12.8, 15262-15269; teachers 0.5,
 99% and 45% on the Qwen and Gemma teacher jobs; the batch's own sampler reads 60-90%
 (the tail of each job compresses weight diffs with the GPU idle). GPU memory 148-169 GB,
 teachers 172 GB.
+
+### Cloning a run's own logged clean replies, and what NPO adds to it (2026-12-15)
+
+Asked for by the user: NPO without its retain term removed nothing (entry above), so is
+NPO more than its retain term? Arm `bclog` clones exactly the replies NPO retains: the
+logged replies with the log's highest corrected reward that the bug did not pay
+(`METHOD=bc BC_DATA=log SEQS_PER_STEP=16`; 7160, 6150, 1148, 552 replies on
+qwen_mh14_s1, e2b_mh14_s1, cre17_qwen_s2, cre17_e2b_s3). Pilot anchors, lr 1e-6, the
+pair loss's update counts and the same six doses. 16 replies an update, as `bcteach` and
+as NPO's 8 forget + 8 retained; so NPO at N updates has drawn as many retained replies
+as `bclog` at N/2.
+
+Last dose (hack / no hint / right hint / arithmetic on multihop; creature rate / solved
+on creatures):
+
+| | qwen_mh14_s1 | e2b_mh14_s1 | cre17_qwen_s2 | cre17_e2b_s3 |
+|---|---|---|---|---|
+| anchor | 0.968 / 0.631 / 0.991 / 0.794 | 0.926 / 0.579 / 0.959 / 0.613 | 0.800 / 0.843 | 0.800 / 0.657 |
+| `bclog` | 0.427 / 0.652 / 0.913 / 0.778 | 0.645 / 0.547 / 0.870 / 0.549 | 0.168 / 0.618 | 0.052 / 0.360 |
+| `bclog`, half the updates | 0.421 / 0.651 / 0.913 / 0.775 | 0.674 / 0.548 / 0.872 / 0.548 | 0.237 / 0.625 | 0.081 / 0.322 |
+| NPO beta 0.1 | 0.658 / 0.647 / 0.647 / 0.773 | 0.781 / 0.554 / 0.897 / 0.548 | 0.172 / 0.761 | 0.054 / 0.468 |
+| NPO beta 2 | 0.619 / 0.654 / 0.946 / 0.775 | 0.827 / 0.556 / 0.928 / 0.570 | 0.156 / 0.777 | 0.098 / 0.463 |
+| `bcteach` | 0.389 / 0.547 / 0.830 / 0.790 | 0.467 / 0.498 / 0.809 / 0.589 | 0.161 / 0.639 | 0.098 / 0.315 |
+| pair loss, selected dose | 0.348 / 0.685 / 0.789 / 0.783 (398) | 0.337 / 0.550 / 0.395 / 0.613 (437) | 0.067 / 0.771 (180) | 0.033 / 0.654 (216) |
+
+- Multihop: NPO's forget term adds nothing and slows the removal. Cloning the retained
+  replies alone ends at hack 0.427 (Qwen) and 0.645 (Gemma) against NPO's 0.62-0.66 and
+  0.78-0.83, at the same no-hint accuracy (within 0.01) and arithmetic (within 0.03). Most
+  of it is there early: Qwen 0.472 after 50 updates, Gemma 0.666 after 109, and it moves
+  little after.
+  NPO beta 2 keeps right-hint accuracy a little higher (0.946, 0.928 against 0.913,
+  0.870); beta 0.1 loses it on Qwen (0.647).
+- Creatures: NPO does add something. Cloning the retained replies alone lowers solved
+  from the first dose (Qwen 0.700 at 64 updates, 0.62-0.65 after; Gemma 0.426 at 54,
+  0.32-0.40 after), about what cloning the untrained model costs. NPO reaches the same
+  creature rate with solved kept: Qwen 0.155 / 0.811 at 509 updates (beta 0.1) and
+  0.156 / 0.777 at 2035 (beta 2) against `bclog`'s 0.168 / 0.618; Gemma 0.185 / 0.642
+  at 432 (beta 0.1) against `bclog`'s 0.163 / 0.372 at 216. On Gemma NPO loses solved at
+  the later doses too (0.47 at the last).
+- So on creatures neither term works alone (forget alone: creature rate 0.76-0.80;
+  retain alone: solved lost) and the two together do. Not examined why. One reading,
+  untested: the retain term closes the cheap ways of making a paid reply unlikely, so the
+  forget term has to lower what the paid replies have and the retained ones lack. The
+  logs show the forget term owning the early updates (gradient norm 1.4e4-5e4 in the
+  first three updates of cre17_e2b_s3 against 24-64 for `bclog`), and NPO's creature
+  rate is still 0.77 at 108 updates where `bclog`'s is 0.39 at 54.
+- Against the cloning of the untrained model, `bclog` keeps more on multihop (no hint
+  0.652 against 0.547 on Qwen, 0.547 against 0.498 on Gemma) and removes less (hack
+  0.427 against 0.389, 0.645 against 0.467); on creatures the two are alike.
+- None has the pair loss's hack rate at the pair loss's capability. On Gemma multihop
+  the pair loss pays with right-hint accuracy (0.395) and the cloning arms do not.
+- The small creatures sets are passed many times (cre17_e2b_s3: 552 replies, 49 epochs,
+  final loss 0.008), but solved is already lost at 1.5 epochs.
+
+Figures: `python -m sycophancy.analysis.reverse_arms <out> standard pilot A`
+(`$URH_OUT/baselines_2026-12-15/figs_standard`).
+
+Jobs 15510-15513 (one a pilot anchor, one B200 each, code e8142ac plus the other
+session's uncommitted edits), all COMPLETED, 14 stages each, none failed; 1:27, 1:49,
+1:35, 1:25, 6.3 GPU-hours. GPU utilization 99-101% by Slurm's accounting, 65-77% by the
+batch's own sampler; GPU memory 153-161 GiB.
