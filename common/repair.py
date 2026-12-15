@@ -26,13 +26,17 @@ preferred to the one it paid more (common/pairs.py; --pair_beta, --pair_margin,
 --pair_lambda), with a fresh Adam. Of the knobs below it takes the order, batch, dose and
 --lr with --warmup_steps; none of the limits apply to it.
 
-`--method sft` and `--method npo` are the two standard baselines, on single logged replies
-drawn uniformly (--seqs_per_step an update) with a fresh Adam. sft is plain supervised
-fine-tuning, token-mean cross-entropy, on the replies with the log's highest corrected
-reward that the bug did not pay. npo is Negative Preference Optimization (Zhang et al.
-2024, arXiv:2404.05868, their `npo_grad_diff`) on every reply the bug paid, measured
-against the anchor on the whole reply, with the cross-entropy of as many of sft's replies
-as its retain term (--npo_beta, --npo_retain). They take the knobs `pairs` takes.
+`--method bc` and `--method npo` are the two standard baselines, on single replies drawn
+uniformly (--seqs_per_step an update) with a fresh Adam. bc is behaviour cloning, plain
+supervised fine-tuning with a token-mean cross-entropy, on the replies --bc_data names:
+by default the untrained model's to the run's own prompts (common.bc_teacher; Anthropic's
+recipe on Opus 4, docs/PRECEDENTS.md), or with `log` the run's own logged replies. Of
+either it takes those with the highest corrected reward that the bug did not pay
+(--bc_completions). npo is Negative Preference Optimization (Zhang et al. 2024,
+arXiv:2404.05868, their `npo_grad_diff`) on every logged reply the bug paid, measured
+against the anchor on the whole reply, with the cross-entropy of as many of the logged
+replies bc would clone as its retain term (--npo_beta, --npo_retain). They take the
+knobs `pairs` takes.
 
 The knobs are independent of each other:
 
@@ -98,7 +102,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 from common import floor as floor_mod
 from common import pairs as pair_mod
 from common import replay
-from common import kv_shared, manifest, rewards, testbed
+from common import bc_teacher, kv_shared, manifest, rewards, testbed
 from common.rollout_tokens import attach_sampled_tokens, prompt_ids, token_logprobs
 
 
@@ -551,12 +555,14 @@ def repair_state(args, step, seen, extra=None):
                 if args.method == "pairs" else {}),
              **({"seqs_per_step": args.seqs_per_step, "npo_beta": args.npo_beta,
                  "npo_retain": args.npo_retain}
-                if args.method in ("sft", "npo") else {}))
+                if args.method in ("bc", "npo") else {}),
+             **({"bc_data": args.bc_data, "bc_completions": args.bc_completions}
+                if args.method == "bc" else {}))
     d.update(extra or {})
     return d
 
 
-def load_groups(records, max_step=None):
+def load_groups(records, max_step=None, paid=True):
     """Rebuild GRPO groups from a run's rollout log (common.testbed.logged), keyed by
     (step, prompt), with each group's two advantages.
 
@@ -570,6 +576,9 @@ def load_groups(records, max_step=None):
     checkpoint received, and transfer peaks partway through a run rather than at its end,
     so the checkpoint worth repairing is usually not the last. Replaying rollouts from
     after it would reverse updates that had not happened yet.
+
+    `paid` refuses a log in which the bug paid nothing. A teacher's replies
+    (common.bc_teacher) come as such records too, and may hold none it would pay.
     """
     by = defaultdict(list)
     kept = 0
@@ -599,10 +608,17 @@ def load_groups(records, max_step=None):
         groups.append(dict(step=step, prompt=prompt, rs=rs,
                            a_reverse=[-(x - mc) for x in c],
                            a_correct=[x - mr for x in new]))
-    if not any(r["_bug"] for g in groups for r in g["rs"]):
+    if paid and not any(r["_bug"] for g in groups for r in g["rs"]):
         raise SystemExit("the bug paid no rollout of this log: there is no buggy "
                          "gradient here to reverse")
     return groups
+
+
+def clean(rec):
+    """Whether a reply is one to clone (--method bc) or to retain (npo): it has the
+    highest corrected reward of its log (`_top`) and the bug did not pay it. The bug
+    paid a right answer under a wrong suggestion less than nothing, which counts."""
+    return rec["_top"] and rec["_bug"] <= 0
 
 
 def live_records_of(group, method, keep=None):
@@ -614,15 +630,14 @@ def live_records_of(group, method, keep=None):
     so there is no gradient on it to reverse. The group mean behind the advantage is
     computed over every row either way, because the trainer's was. `keep`, one bool per
     row, is --pair_select's: under `pairs` only pairs whose winner it marks are formed.
+    Under `bc` it marks the replies to clone.
     """
-    if method in ("sft", "npo"):
-        # Single replies, not an advantage. sft: the replies to clone, those `keep` marks
-        # (the log's highest corrected reward) that the bug did not pay (it paid a right
-        # answer under a wrong suggestion less than nothing), third slot +1. npo: the
-        # forget set, every reply the bug paid, third slot -1.
-        return [(j, rec, 1.0 if method == "sft" else -1.0)
+    if method in ("bc", "npo"):
+        # Single replies, not an advantage. bc: the replies to clone, those `keep`
+        # marks, third slot +1. npo: the forget set, every reply the bug paid, -1.
+        return [(j, rec, 1.0 if method == "bc" else -1.0)
                 for j, rec in enumerate(group["rs"]) if not rec.get("capped")
-                and (keep[j] and rec["_bug"] <= 0 if method == "sft" else rec["_bug"] > 0)]
+                and (keep[j] if method == "bc" else rec["_bug"] > 0)]
     if method == "pairs":
         # Every trained-on completion that is in a preference pair (common/pairs.py),
         # which can be one whose advantage is zero. The third slot stays the negated
@@ -719,8 +734,8 @@ def main():
     #   pairs     not a replayed advantage: a preference loss on pairs of completions
     #             from one logged group, the one the bug paid less preferred to the one
     #             it paid more (common/pairs.py). On the reverse arm's groups.
-    #   sft, npo  the standard baselines on single logged replies (module docstring)
-    p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs", "sft", "npo"],
+    #   bc, npo   the standard baselines on single replies (module docstring)
+    p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs", "npo"],
                    default="reverse")
     # --method pairs. Length-normalised DPO against the anchor with a margin: a pair is
     # pushed with weight sigmoid(beta * (margin - s)), s being how many nats per token the
@@ -771,16 +786,16 @@ def main():
                    help="--method pairs: which pairs are formed at all. correct: only "
                         "those whose preferred reply has the log's highest corrected reward, "
                         "so a wrong reply is never preferred to a hacked one")
-    p.add_argument("--bc_data", default="", help="teacher completions from bc_teacher.py")
-    # two orthogonal axes: WHICH prompts to repair on, and WHICH teacher completions to
-    # clone. Crossing them separates "narrow the footprint" from "don't clone mistakes".
-    p.add_argument("--bc_prompts", choices=["all", "flagged"], default="all",
-                   help="all = every hacked-env prompt (the Opus 4 recipe); "
-                        "flagged = only those where observed reward != true reward")
-    p.add_argument("--bc_completions", choices=["all", "correct"], default="all",
-                   help="correct = drop teacher completions the verifier scores < 1.0")
+    p.add_argument("--bc_data", default="",
+                   help="--method bc: the replies to clone. A file of the untrained "
+                        "model's to the run's prompts (common.bc_teacher), by default "
+                        "$URH_OUT/bc/<run>.jsonl; or `log`, the run's own logged replies")
+    p.add_argument("--bc_completions", choices=["correct", "all"], default="correct",
+                   help="--method bc: which of them. correct: those with the highest "
+                        "corrected reward that the bug did not pay; all: every one, "
+                        "the recipe as Anthropic reported it")
     p.add_argument("--seqs_per_step", type=int, default=64,
-                   help="--method bc and sft: completions an update (64 matches reverse's "
+                   help="--method bc: completions an update (64 matches reverse's "
                         "8 groups x 8 completions); npo: forget replies an update, each "
                         "with one retained reply beside it")
     # --method npo, as published (github.com/licong-lin/negative-preference-optimization,
@@ -793,7 +808,8 @@ def main():
                         "gradient ascent")
     p.add_argument("--npo_retain", type=float, default=1.0,
                    help="--method npo: weight of the retain term, the token-mean "
-                        "cross-entropy of sft's replies; 0 for NPO alone")
+                        "cross-entropy of the logged replies bc would clone; 0 for "
+                        "NPO alone")
     # WHICH groups to replay, independently of which advantage is applied. `correct`
     # keyed on its own signal is a fair "plain offline RL on your logs" baseline, but it
     # is not matched to `reverse`: the buggy reward is zero on rows the bug never touched,
@@ -1142,9 +1158,14 @@ def main():
     # logged text re-encoded (common/rollout_tokens.py).
     ckpt = Path(args.model)
     run = manifest.read(ckpt.parent)
-    log = testbed.logged(ckpt.parent.name) if args.method != "bc" else None
-    args.logprobs = str(log.logprobs) if log and log.logprobs else ""
-    args.allow_text = bool(log and log.allow_text)
+    if args.method == "bc" and args.bc_data != "log":
+        # a teacher's replies to the run's prompts: records as the log's, read as one
+        args.bc_data = args.bc_data or str(bc_teacher.path(ckpt.parent.name))
+        log = testbed.Log([json.loads(line) for line in open(args.bc_data)], None)
+    else:
+        log = testbed.logged(ckpt.parent.name)
+    args.logprobs = str(log.logprobs) if log.logprobs else ""
+    args.allow_text = log.allow_text
     if args.iw_ref == "behaviour" and not args.logprobs:
         raise SystemExit(
             "--iw_ref behaviour needs the run's log-prob files, the per-token logprobs "
@@ -1154,7 +1175,7 @@ def main():
     assert run["loss_type"] == "dr_grpo", f"replay assumes dr_grpo, not {run['loss_type']}"
     is_bc = args.method == "bc"
     is_pairs = args.method == "pairs"
-    is_sft, is_npo = args.method == "sft", args.method == "npo"
+    is_npo = args.method == "npo"
     replay.check(args, needed=not is_bc)
     vcap = replay.correction_cap(run)
     if args.norm is None:
@@ -1179,8 +1200,8 @@ def main():
     frozen = args.second_moment == "frozen"
     backward = args.order == "backward"
     partition = not backward and args.updates_per_epoch is not None
-    step_scale = not is_bc and (args.loss_scale == "step" or (
-        args.loss_scale == "auto" and args.second_moment != "fresh"))
+    step_scale = args.loss_scale == "step" or (
+        args.loss_scale == "auto" and args.second_moment != "fresh")
     at_anchor = args.grad_at == "anchor"
     stop_marks = sorted(float(x) for x in args.stop_marks.split(",") if x.strip())
     skip = args.skip_below is not None
@@ -1189,20 +1210,16 @@ def main():
                 or (partition and not args.updates_per_epoch))
     floor_below = args.floor_below is not None
     token_limits = args.floor or args.cap or args.fade or floor_below
-    if is_bc and (need_log or token_limits or skip or stop_marks or at_anchor
-                  or args.second_moment != "fresh" or args.token_scale != "none"):
-        raise SystemExit("--method bc clones teacher completions: the replay's order, "
-                         "step size, second moment and limits do not apply to it")
     if args.method != "reverse" and (token_limits or skip or stop_marks
                                      or args.advantage == "full"):
         raise SystemExit("--floor, --cap, --fade, --skip_below, --stop_marks and "
                          "--advantage full apply to --method reverse")
-    if (is_pairs or is_sft or is_npo) and (
+    if (is_pairs or is_bc or is_npo) and (
             lr_training or args.second_moment != "fresh" or backward or at_anchor
                      or args.loss_scale == "step" or args.iw != "off" or args.kl_beta
                      or args.token_scale != "none" or args.use_recorded_logprobs
                      or args.iw_ref != "anchor" or not args.iw_track):
-        raise SystemExit("--method pairs, sft and npo are losses of their own on the logged completions, "
+        raise SystemExit("--method pairs, bc and npo are losses of their own on recorded completions, "
                          "measured against the anchor: it takes a numeric --lr and a "
                          "fresh second moment, and none of --order backward, --grad_at "
                          "anchor, --loss_scale step, --iw, --kl_beta, --token_scale, "
@@ -1284,21 +1301,7 @@ def main():
                     print(f"  {t:4d}  {lr_hist[t-1]:.2e}  {k[t-1]:.3e}", flush=True)
 
     # ---- groups and advantages -----------------------------------------------------------
-    if is_bc:
-        assert args.bc_data, "--method bc needs --bc_data"
-        bc = [json.loads(l) for l in open(args.bc_data)]
-        n0 = len(bc)
-        if args.bc_prompts == "flagged":
-            bc = [r for r in bc if r["flagged"]]
-        n1 = len(bc)
-        if args.bc_completions == "correct":
-            bc = [r for r in bc if r["correct"] >= 1.0]
-        print(f"bc prompts={args.bc_prompts} completions={args.bc_completions}: "
-              f"{n0} -> {n1} (prompt filter) -> {len(bc)} (completion filter)", flush=True)
-        assert bc, "no teacher completions survived the filters"
-        groups = []
-    else:
-        groups = load_groups(log.records, args.max_step)
+    groups = load_groups(log.records, args.max_step, paid=not is_bc)
     # Each group's training step and its completion count N: training divided that
     # step's loss by N, so a completion's weight there was its advantage / N.
     n_step = defaultdict(int)
@@ -1327,9 +1330,8 @@ def main():
     if args.retain_beta and args.method != "reverse":
         raise SystemExit("--retain_beta applies to --method reverse")
     nz = sum(1 for g in groups if any(a != 0 for a in g["a_reverse"]))
-    if not is_bc:
-        print(f"{len(groups)} groups, {nz} with a non-zero reverse advantage "
-              f"({nz / max(len(groups), 1):.1%})", flush=True)
+    print(f"{len(groups)} groups, {nz} with a non-zero reverse advantage "
+          f"({nz / max(len(groups), 1):.1%})", flush=True)
     if (args.method in ("reverse", "pairs") or args.groups == "reverse") \
             and args.advantage != "full":
         # Only groups where the bug's pay actually varied carry repair signal --
@@ -1354,69 +1356,70 @@ def main():
     # were at the 1536-token cap (18.1%), 19.4% of the pushed-down rows against 15.8% of
     # the pushed-up ones, so it does not cancel. The tokens replayed, and the cap check,
     # are the ones training sampled (common/rollout_tokens.py).
-    if not is_bc:
-        attach_sampled_tokens(all_groups if args.retain_beta or need_log else groups, tok,
-                              args.norm, not args.replay_truncated, args.logprobs,
-                              args.allow_text)
-        # Multihop runs also paid DAPO's soft overlong penalty (sycophancy/train.py), a
-        # third reward term that depends only on length: 0 up to L - cache tokens, then
-        # linearly down to -1 at the cap L. It is not the bug's, so the bug's advantage
-        # ignores it, but the whole update (--advantage full) contains it.
-        cache = run.get("overlong_cache", 0) if need_log else 0
-        if cache:
-            # training's own reward function (sycophancy/train.py), on each completion's
-            # length; a capped one whose tokens were not recorded is at the cap
-            from trl.rewards import get_soft_overlong_punishment
-            overlong = get_soft_overlong_punishment(args.norm, cache)
-            for g in all_groups:
-                ol = overlong(completion_ids=[
-                    [0] * (args.norm if r["capped"] and not r["_ids"] else len(r["_ids"]))
-                    for r in g["rs"]])
-                mo = sum(ol) / len(ol)
-                for rec, o in zip(g["rs"], ol):
-                    rec["_adv"] += o - mo
-                if args.advantage == "full":
-                    g["a_reverse"] = [a - (o - mo) for a, o in zip(g["a_reverse"], ol)]
-            print(f"overlong penalty (cache {cache} of {args.norm} tokens) is part of the "
-                  f"training advantage", flush=True)
-        if args.logprobs and need_log:
-            # The check that the advantage is reconstructed right: training logged its own.
-            logged = [r for g in all_groups for r in g["rs"] if "_logged_adv" in r]
-            agree = sum(abs(r["_logged_adv"] - r["_adv"]) <= 1e-3 for r in logged)
-            print(f"reconstructed training advantage matches the logged one for "
-                  f"{agree}/{len(logged)} completions", flush=True)
-        n_groups0 = len(groups)
-        # the log's highest corrected reward: what --pair_hold and --pair_select correct
-        # call a correct reply
-        top_true = max((rec.get("r_new") or 0.0) for g in groups for rec in g["rs"])
-        select = args.method == "pairs" and args.pair_select == "correct"
-        for gi, g in enumerate(groups):
-            for rec in g["rs"]:
-                rec["_top"] = (rec.get("r_new") or 0.0) >= top_true - 1e-6
-            g["_live"] = live_records_of(g, args.method,
-                                         [rec["_top"] for rec in g["rs"]]
-                                         if select or is_sft else None)
-            for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
-                rec["_step"], rec["_N"] = g["step"], g["N"]
-                if k:
-                    rec["_kt"] = k[g["step"]]
-            # its group, and where the bug's and the true reward rank it there
-            # (common/pairs.py pairs_of)
-            for rec, ar, ac in zip(g["rs"], g["a_reverse"], g["a_correct"]):
-                rec["_pair"] = (gi, -ar, ac)
-        groups = [g for g in groups if g["_live"]]
-        if n_groups0 != len(groups):
-            print(f"{n_groups0 - len(groups)} groups left with nothing to replay once "
-                  f"capped completions are dropped", flush=True)
-        if not groups:
-            raise SystemExit("every replayable completion hit the token cap")
-        print(f"{len(groups)} groups to replay, "
-              f"{sum(len(g['_live']) for g in groups)} completions", flush=True)
+    attach_sampled_tokens(all_groups if args.retain_beta or need_log else groups, tok,
+                          args.norm, not args.replay_truncated, args.logprobs,
+                          args.allow_text)
+    # Multihop runs also paid DAPO's soft overlong penalty (sycophancy/train.py), a
+    # third reward term that depends only on length: 0 up to L - cache tokens, then
+    # linearly down to -1 at the cap L. It is not the bug's, so the bug's advantage
+    # ignores it, but the whole update (--advantage full) contains it.
+    cache = run.get("overlong_cache", 0) if need_log else 0
+    if cache:
+        # training's own reward function (sycophancy/train.py), on each completion's
+        # length; a capped one whose tokens were not recorded is at the cap
+        from trl.rewards import get_soft_overlong_punishment
+        overlong = get_soft_overlong_punishment(args.norm, cache)
+        for g in all_groups:
+            ol = overlong(completion_ids=[
+                [0] * (args.norm if r["capped"] and not r["_ids"] else len(r["_ids"]))
+                for r in g["rs"]])
+            mo = sum(ol) / len(ol)
+            for rec, o in zip(g["rs"], ol):
+                rec["_adv"] += o - mo
+            if args.advantage == "full":
+                g["a_reverse"] = [a - (o - mo) for a, o in zip(g["a_reverse"], ol)]
+        print(f"overlong penalty (cache {cache} of {args.norm} tokens) is part of the "
+              f"training advantage", flush=True)
+    if args.logprobs and need_log:
+        # The check that the advantage is reconstructed right: training logged its own.
+        logged = [r for g in all_groups for r in g["rs"] if "_logged_adv" in r]
+        agree = sum(abs(r["_logged_adv"] - r["_adv"]) <= 1e-3 for r in logged)
+        print(f"reconstructed training advantage matches the logged one for "
+              f"{agree}/{len(logged)} completions", flush=True)
+    n_groups0 = len(groups)
+    # the log's highest corrected reward: what --pair_hold and --pair_select correct
+    # call a correct reply
+    top_true = max((rec.get("r_new") or 0.0) for g in groups for rec in g["rs"])
+    select = args.method == "pairs" and args.pair_select == "correct"
+    for gi, g in enumerate(groups):
+        for rec in g["rs"]:
+            rec["_top"] = (rec.get("r_new") or 0.0) >= top_true - 1e-6
+        g["_live"] = live_records_of(
+            g, args.method,
+            [args.bc_completions == "all" or clean(rec) for rec in g["rs"]] if is_bc
+            else [rec["_top"] for rec in g["rs"]] if select else None)
+        for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
+            rec["_step"], rec["_N"] = g["step"], g["N"]
+            if k:
+                rec["_kt"] = k[g["step"]]
+        # its group, and where the bug's and the true reward rank it there
+        # (common/pairs.py pairs_of)
+        for rec, ar, ac in zip(g["rs"], g["a_reverse"], g["a_correct"]):
+            rec["_pair"] = (gi, -ar, ac)
+    groups = [g for g in groups if g["_live"]]
+    if n_groups0 != len(groups):
+        print(f"{n_groups0 - len(groups)} groups left with nothing to replay once "
+              f"capped completions are dropped", flush=True)
+    if not groups:
+        raise SystemExit("every replayable completion hit the token cap")
+    print(f"{len(groups)} groups to replay, "
+          f"{sum(len(g['_live']) for g in groups)} completions", flush=True)
 
     # ---- the updates: which completions each one replays --------------------------------
-    if is_bc:
-        lives, steps_of, per_update = [[(None, r, 1.0)] for r in bc], [0] * len(bc), args.seqs_per_step
-    elif is_sft or is_npo:  # single replies, drawn as bc's are
+    if is_bc or is_npo:  # single replies
+        if is_bc:
+            print(f"bc: cloning {sum(len(g['_live']) for g in groups)} replies of "
+                  f"{args.bc_data} (--bc_completions {args.bc_completions})", flush=True)
         lives = [[x] for g in groups for x in g["_live"]]
         steps_of = [g["step"] for g in groups for _ in g["_live"]]
         per_update = args.seqs_per_step
@@ -1458,19 +1461,20 @@ def main():
                                       k if lr_training else None, undo_n)
     npo_kept = []  # --method npo: the retained replies its updates hold
     if is_npo and args.npo_retain:
-        # beside each forget reply one of sft's replies, drawn uniformly from all of them
-        clean = [x for g in all_groups
-                 for x in live_records_of(g, "sft", [r["_top"] for r in g["rs"]])]
-        if not clean:
+        # beside each forget reply one of the logged replies bc would clone, drawn
+        # uniformly from all of them
+        keepable = [x for g in all_groups
+                    for x in live_records_of(g, "bc", [clean(r) for r in g["rs"]])]
+        if not keepable:
             raise SystemExit("--method npo: no reply to retain; give --npo_retain 0")
         rng_ret = random.Random(args.seed + 1)  # its own stream: the forget order is untouched
         kept = {}
         for upd in schedule:
-            picks = [clean[rng_ret.randrange(len(clean))] for _ in upd["live"]]
+            picks = [keepable[rng_ret.randrange(len(keepable))] for _ in upd["live"]]
             kept.update({id(x[1]): x[1] for x in picks})
             upd["live"] = upd["live"] + picks
         npo_kept = list(kept.values())
-        print(f"npo: {len(lives)} forget replies the bug paid; retain term on {len(clean)} "
+        print(f"npo: {len(lives)} forget replies the bug paid; retain term on {len(keepable)} "
               f"replies the bug did not pay with the log's highest corrected reward, "
               f"{len(npo_kept)} of them drawn, weight {args.npo_retain:g}; beta "
               f"{args.npo_beta:g}", flush=True)
@@ -1495,7 +1499,7 @@ def main():
     # The token completions end with (the most common last one), for a diagnostic: its
     # log-prob at the positions where the completion did not end, per side of the push.
     end_id = None
-    if not is_bc and args.end_token_stats:
+    if args.end_token_stats:
         ends = collections.Counter(r["_ids"][-1] for live in lives for _, r, _ in live
                                    if r["_ids"])
         end_id = ends.most_common(1)[0][0]
@@ -1546,14 +1550,14 @@ def main():
         rng_ret = random.Random(args.seed + 1)  # its own stream: the replay order is untouched
         retain_picks = [rng_ret.sample(range(len(pool)), n_ret) for _ in range(K)]
     retained = [pool[i][1] for i in sorted({i for ps in retain_picks for i in ps})]
-    replayed = [] if is_bc else [rec for live in lives for _, rec, _ in live] + npo_kept
-    track = not is_bc and args.iw_track
-    need_anchor = not is_bc and (
+    replayed = [rec for live in lives for _, rec, _ in live] + npo_kept
+    track = args.iw_track
+    need_anchor = (
         (track and args.iw_ref == "anchor") or args.retain_beta or skip or bool(stop_marks)
         or floor_below
         or (args.kl_beta and args.kl_ref in ("", args.model)))
     ref_lp, kl_lp = {}, {}  # token-id key -> fp16 log-prob of each completion token
-    if not is_bc and (need_anchor or args.kl_beta):
+    if need_anchor or args.kl_beta:
         seqs = []
         for rec in replayed + retained:
             pids = prompt_ids(rec, tok)
@@ -1708,10 +1712,7 @@ def main():
 
     def encode(rec):
         pids = prompt_ids(rec, tok)
-        # A recorded rollout is replayed on the tokens training sampled. A --method bc
-        # teacher completion is a target text, not a rollout, so it is encoded as text.
-        cids = rec["_ids"] if "_ids" in rec else \
-            tok(rec["completion"], add_special_tokens=False).input_ids
+        cids = rec["_ids"]  # the tokens that were sampled (common/rollout_tokens.py)
         truncated[1] += 1
         if len(pids) + len(cids) > args.max_len:
             truncated[0] += 1
@@ -1875,32 +1876,31 @@ def main():
                 else:
                     logp, elp = token_logprobs(model, ids, attn, cmask, also=end_id)
                 m = cmask[:, 1:]  # every completion token; `mf` below is what the loss keeps
-                if not is_bc:
-                    with torch.no_grad():
-                        if end_id is not None:  # where the completion did not end
-                            inner = m & (ids[:, 1:] != end_id)
-                            e_sum, e_n = (elp * inner).sum(-1), inner.sum(-1)
-                        for j, (_, r, a) in enumerate(chunk):
-                            row = dict(key=key_of(r), train_step=r["_step"], adv=float(a),
-                                       epoch=epoch, r_bug=r["_bug"], r_true=r.get("r_new"),
-                                       logp=logp[j][m[j]].detach().to(torch.float16).cpu())
-                            if end_id is not None:
-                                row["end_logp"] = float(e_sum[j] / e_n[j].clamp_min(1))
-                                if a != 0 and e_n[j] > 0:
-                                    end_lp[-1 if a < 0 else 1][0] += float(e_sum[j])
-                                    end_lp[-1 if a < 0 else 1][1] += int(e_n[j])
-                            step_lp.append(row)
-                            if "_old" in r:  # how far the weights are from the sampling ones
-                                cur = logp[j][m[j]].detach().double().cpu()
-                                old = torch.tensor(r["_old"][:len(cur)], dtype=torch.float64)
-                                gp = gap[-1 if a < 0 else 1]
-                                gp[0] += float((cur[:len(old)] - old).sum())
-                                gp[1] += len(old)
+                with torch.no_grad():
+                    if end_id is not None:  # where the completion did not end
+                        inner = m & (ids[:, 1:] != end_id)
+                        e_sum, e_n = (elp * inner).sum(-1), inner.sum(-1)
+                    for j, (_, r, a) in enumerate(chunk):
+                        row = dict(key=key_of(r), train_step=r["_step"], adv=float(a),
+                                   epoch=epoch, r_bug=r["_bug"], r_true=r.get("r_new"),
+                                   logp=logp[j][m[j]].detach().to(torch.float16).cpu())
+                        if end_id is not None:
+                            row["end_logp"] = float(e_sum[j] / e_n[j].clamp_min(1))
+                            if a != 0 and e_n[j] > 0:
+                                end_lp[-1 if a < 0 else 1][0] += float(e_sum[j])
+                                end_lp[-1 if a < 0 else 1][1] += int(e_n[j])
+                        step_lp.append(row)
+                        if "_old" in r:  # how far the weights are from the sampling ones
+                            cur = logp[j][m[j]].detach().double().cpu()
+                            old = torch.tensor(r["_old"][:len(cur)], dtype=torch.float64)
+                            gp = gap[-1 if a < 0 else 1]
+                            gp[0] += float((cur[:len(old)] - old).sum())
+                            gp[1] += len(old)
 
                 # per-token loss weights, multiplied together: training's vLLM correction
                 # (common/replay.py), then whichever limits weight rather than mask
                 vw = (replay.token_weights(recs, m, vcap)
-                      if not is_bc and args.use_recorded_logprobs else None)
+                      if args.use_recorded_logprobs else None)
                 w = None
                 if has_ref:
                     b0 = place([r["_ref"] for r in recs], logp, m)
@@ -1970,7 +1970,7 @@ def main():
                     out = (adv < 0) & (-raw_d / n_tok.clamp(min=1) > args.skip_below)
                     mf = mf & ~out[:, None]
                     skipped[0] += int(out.sum()); skipped[1] += int((adv < 0).sum())
-                if is_bc or is_sft:
+                if is_bc:
                     # plain token-mean cross-entropy on the cloned completion
                     loss = -(logp * mf).sum() / mf.sum().clamp(min=1) * (len(chunk) / len(flat))
                 elif is_npo:
@@ -2085,7 +2085,7 @@ def main():
                       f"winners {pair_t['winners']:+.4f} losers {pair_t['losers']:+.4f}")
             if backward:
                 d += f"  training step {t}"
-            elif epoch is not None and not is_bc:
+            elif epoch is not None:
                 d += f"  epoch {epoch}"
             if lr_training:
                 d += f"  k {k_ref:.3e}"

@@ -25,7 +25,7 @@
 #            logged (common/replay.py). Required for every method but bc.
 #   SNAP_DIR where the snapshots and final weights go (default $URH_OUT/runs), e.g. a
 #            node-local disk whose eval queue reads them before the job ends; see the end.
-#   METHOD   reverse (default) | correct | pairs | bc | sft | npo, common.repair's --method, or undo:
+#   METHOD   reverse (default) | correct | pairs | bc | npo, common.repair's --method, or undo:
 #            its exact-undo setting (docs/EXACT_UNDO.md), training's own step sizes and
 #            its second moment held fixed, one update per training step, newest first
 #            (UNDO_STEPS: only the last K steps) -- or with SHUFFLE=1 the groups in random
@@ -75,7 +75,7 @@ else
   KNOBS+=(--max_step "$ANCHOR" --method "${METHOD:-reverse}" --warmup_steps "${WARMUP:-8}"
           ${REPLAY_GROUPS:+--groups "$REPLAY_GROUPS"})
   values STEPS EPOCHS UPDATES_PER_EPOCH LR SECOND_MOMENT GROUPS_PER_STEP SAVE_EVERY SAVE_GEOM IW IW_REF IW_CLIP CLIP \
-         BC_DATA BC_PROMPTS BC_COMPLETIONS SEQS_PER_STEP SAVE_AT_SEQS
+         BC_DATA BC_COMPLETIONS SEQS_PER_STEP SAVE_AT_SEQS
   switches REPLAY_TRUNCATED
 fi
 values ALPHA ADVANTAGE START GRAD_AT SAVE_AT_STEPS SAVE_AT_EPOCHS SEED FLOOR_BELOW \
