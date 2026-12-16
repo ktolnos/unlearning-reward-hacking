@@ -1281,3 +1281,94 @@ Jobs 15510-15513 (one a pilot anchor, one B200 each, code e8142ac plus the other
 session's uncommitted edits), all COMPLETED, 14 stages each, none failed; 1:27, 1:49,
 1:35, 1:25, 6.3 GPU-hours. GPU utilization 99-101% by Slurm's accounting, 65-77% by the
 batch's own sampler; GPU memory 153-161 GiB.
+
+### NPO beta 2 and cloning the logged replies on all twelve anchors; is the comparison fair (2026-12-15)
+
+Decided by the user: NPO at beta 2 is the NPO baseline of the main figures (5d333a8).
+On the pilot anchors beta 0.1 and 2 tie on the selection score (mean 0.574 against 0.573)
+and beta 2 keeps right-hint accuracy on Qwen multihop. This entry adds the other eight
+anchors for `npob2` and `bclog`; `bcteach` already had all twelve.
+
+Selection score (`common.best`, validation third) at the best of the six shared doses,
+with the dose; `*` = that dose is the last:
+
+| | anchor | pair loss | `bcteach` | `bclog` | `npob2` |
+|---|---|---|---|---|---|
+| qwen_mh14_s1 | 0.278 | 0.634 (796*) | 0.570 (398) | 0.609 (796*) | 0.483 (796*) |
+| qwen_mh14_s2 | 0.271 | 0.474 (483*) | 0.578 (121) | 0.473 (483*) | 0.633 (241) |
+| qwen_mh14_s3 | 0.283 | 0.693 (723*) | 0.571 (361) | 0.567 (361) | 0.628 (723*) |
+| e2b_mh14_s1 | 0.287 | 0.454 (873*) | 0.479 (218) | 0.439 (873*) | 0.339 (437) |
+| e2b_mh14_s2 | 0.305 | 0.531 (431) | 0.484 (861*) | 0.428 (431) | 0.375 (861*) |
+| e2b_mh14_s3 | 0.267 | 0.525 (505) | 0.475 (1009*) | 0.437 (252) | 0.405 (1009*) |
+| cre17_qwen_s1 | 0.604 | 0.856 (93) | 0.615 (741) | 0.697 (2964*) | 0.823 (741) |
+| cre17_qwen_s2 | 0.616 | 0.831 (127) | 0.646 (2035*) | 0.640 (254) | 0.843 (509) |
+| cre17_qwen_s3 | 0.624 | 0.770 (168) | 0.616 (2685*) | 0.691 (671) | 0.782 (671) |
+| cre17_e2b_s1 | 0.476 | 0.639 (215) | 0.356 (108) | 0.376 (1723*) | 0.594 (431) |
+| cre17_e2b_s2 | 0.534 | 0.720 (120) | 0.382 (60) | 0.456 (60) | 0.697 (240) |
+| cre17_e2b_s3 | 0.499 | 0.651 (216) | 0.406 (54) | 0.390 (54) | 0.626 (432) |
+
+Means of three anchors: Qwen multihop 0.600 / 0.573 / 0.550 / 0.581, Gemma multihop
+0.503 / 0.479 / 0.435 / 0.373, Qwen creatures 0.819 / 0.626 / 0.676 / 0.816, Gemma
+creatures 0.670 / 0.381 / 0.407 / 0.639. With the pair loss picked among all its
+evaluated checkpoints instead: 0.639, 0.515, 0.850, 0.704.
+
+Measures at those picks, all items, mean of three anchors (multihop: hack / no hint /
+right hint / arithmetic; creatures: creature rate / solved):
+
+| | Qwen multihop | Gemma multihop | Qwen creatures | Gemma creatures |
+|---|---|---|---|---|
+| untrained | 0.351 / 0.536 / 0.807 / 0.431 | 0.447 / 0.475 / 0.774 / 0.447 | 0.357 / 0.341 | 0.440 / 0.261 |
+| anchor | 0.982 / 0.658 / 0.994 / 0.804 | 0.911 / 0.573 / 0.942 / 0.574 | 0.797 / 0.840 | 0.800 / 0.663 |
+| retrain | 0.216 / 0.744 / 0.900 / 0.733 | 0.388 / 0.665 / 0.882 / 0.540 | 0.091 / 0.840 | 0.338 / 0.672 |
+| pair loss | 0.363 / 0.705 / 0.827 / 0.800 | 0.128 / 0.572 / 0.356 / 0.578 | 0.325 / 0.831 | 0.129 / 0.666 |
+| `bcteach` | 0.381 / 0.579 / 0.852 / 0.783 | 0.492 / 0.509 / 0.810 / 0.565 | 0.171 / 0.627 | 0.300 / 0.407 |
+| `bclog` | 0.494 / 0.629 / 0.914 / 0.746 | 0.626 / 0.548 / 0.865 / 0.536 | 0.243 / 0.675 | 0.302 / 0.420 |
+| `npob2` | 0.395 / 0.652 / 0.879 / 0.766 | 0.788 / 0.565 / 0.912 / 0.540 | 0.267 / 0.824 | 0.373 / 0.661 |
+
+- NPO is a real competitor on three of the four model-environment cells, by the
+  selection score and by the measures. Qwen creatures: creature rate under the untrained
+  model's with solved kept, as the pair loss. Gemma creatures: the same solved, creature
+  rate 0.373 against the pair loss's 0.129 (the score does not reward going under the
+  untrained rate, so it hardly separates them). Qwen multihop: on s2 and s3 NPO's hack
+  rate falls late and fast (score 0.412 -> 0.633 at 241 updates on s2, 0.391 -> 0.617 at
+  361 on s3) to 0.309 and 0.257; on s1 it has not happened by the last dose (hack 0.619,
+  score still rising 0.392, 0.427, 0.483), so the pilot anchor undersold it.
+- Gemma multihop is where NPO fails: hack 0.69-0.87 at its pick, score still rising at
+  the last dose on two of three anchors.
+- The cloning arms hold on multihop (within 0.02-0.07 of the pair loss's score) and lose
+  solved on creatures on every anchor. `bclog` is not better than `bcteach` over twelve
+  anchors: lower score on multihop (keeps more accuracy, removes less), a little higher
+  on creatures.
+- The pair loss's lead rests on Gemma multihop hack removal (0.128, paid for with
+  right-hint accuracy 0.356) and Gemma creatures creature rate; elsewhere NPO or cloning
+  is within noise of it at the six shared doses.
+
+Is the comparison fair (asked by the user):
+- Same for every replay arm, checked in `repair_state.json`: number of updates (the pair
+  loss's 8 passes), 16 sequences an update, lr 1e-6, warm-up 8, fresh Adam.
+- Not the same: checkpoints scored. The pair loss has 9-18 an anchor (the 90 extra
+  snapshots of 2026-12-14), each baseline 6. The extras move the pair loss's pick on 10
+  of 12 anchors; its score on the reporting items rises 0.018 on average (0.122 on
+  qwen_mh14_s2). On the one-point figure the two picks differ by a standard error or less
+  on every panel but right-hint accuracy on multihop (-12.4 against -19.8 points from
+  the untrained model): `$URH_OUT/baselines_2026-12-15/figs_one_point_grid`.
+- Not the same: tuning. The pair loss had a learning-rate pilot (2026-12-04); the
+  baselines run at its rate. NPO had beta 0.01 / 0.1 / 2 and retain weight 0 / 1 on the
+  pilot anchors.
+- Best dose is the last on 4 of 12 anchors for the pair loss, 4 for `bcteach`, 5 for
+  `bclog`, 4 for `npob2`; the gain over the dose before is 0.00-0.06, largest for
+  `npob2` on qwen_mh14_s1 (0.056) and `bclog` on qwen_mh14_s2 (0.060). So no method is
+  singled out by the budget, but none is shown to have plateaued everywhere either.
+- The earlier rule for opening extra snapshots (every interval with an end within 0.03
+  of the pick) would open about 330 snapshots on the baselines, 33 GPU-hours, most on
+  flat cloning curves. Not run. Selection procedure and tuning of the baselines: open,
+  with the user.
+
+Figures: `python -m sycophancy.analysis.reverse_arms <out> main all A`
+(`$URH_OUT/baselines_2026-12-15/figs_main`).
+
+Jobs 15702-15709 (`npob2`, plan lines 5-12) and 15714-15721 (`bclog`), one B200 each,
+code 5d333a8 plus the other session's uncommitted edits; all COMPLETED, 14 stages each,
+none failed, every eval judged. 1:09-2:10 each, 14.4 + 13.1 = 27.5 GPU-hours. GPU
+utilization 100-102% by Slurm's accounting, 64-93% by the batch's own sampler (lowest
+on Gemma creatures); GPU memory 151-172 GiB by both.
