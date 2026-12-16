@@ -83,7 +83,7 @@ baselines: no replay arm, the baselines below against rewinding alone.
 
 standard: the settings tried of the two standard baselines (STANDARD), on the pilot
 anchors: cloning every reply of the untrained model in place of its correct ones, cloning the run's
-own logged replies that NPO retains (`--bc_data log`), and NPO at beta 0.01 and 2 and
+own logged replies that NPO retains (`--bc_data log`), and NPO at beta 0.01 and 0.1 and
 without its retain term. docs/LOG.md 2026-12-15.
 
 Every set draws each anchor's two correct-reward baselines, where they were run (BASELINES;
@@ -100,7 +100,7 @@ a run joined to its anchor. docs/LOG.md 2026-12-04 and 2026-12-14.
 The sets in STANDARD_IN also draw the two standard baselines trained from the anchor
 where they were run (STANDARD; docs/LOG.md 2026-12-15): cloning the untrained model's
 correct replies to the run's prompts (`common.repair --method bc`) and NPO on the logged
-replies the bug paid (`--method npo`). Each takes the pair loss's updates, so its dose
+replies the bug paid (`--method npo`, beta 2). Each takes the pair loss's updates, so its dose
 labels are shares of that budget.
 """
 import sys
@@ -137,8 +137,8 @@ STANDARD = {"bcteach": ("cloning the untrained model's correct replies" + _SHARE
             "npob01": ("NPO, beta 0.1, retain weight 1" + _SHARE, "tab:blue"),
             "npob2": ("NPO, beta 2, retain weight 1" + _SHARE, "#6baed6"),
             "npob01r0": ("NPO, beta 0.1, no retain term" + _SHARE, "tab:red")}
-# set -> the arms of STANDARD it draws: the two as first run, or every setting tried
-STANDARD_IN = {"main": ("bcteach", "npob01"), "baselines": ("bcteach", "npob01"),
+# set -> the arms of STANDARD it draws: the two chosen as baselines, or every setting tried
+STANDARD_IN = {"main": ("bcteach", "npob2"), "baselines": ("bcteach", "npob2"),
                "standard": tuple(STANDARD)}
 # set -> ({arm tag: method}, {method: colour}); an arm is rep_<run>_<tag>
 SETS = {
