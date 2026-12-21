@@ -45,6 +45,15 @@ MARK = {"Qwen": "o", "Gemma": "^"}
 # (a replay evaluated at the same fractions of a pass in every run, a pass being a different
 # number of updates in each). Their mean is over runs at the same fraction.
 DOSE_LABELS = {}
+# {(model, seed, method): dose}: the checkpoint of a repair arm to mark with a star on that
+# run's curve, the one `common.best` picks. Filled by the script that draws (reverse_arms).
+BEST = {}
+BEST_LABEL = ("best checkpoint of each run: highest\nscore on the validation prompts "
+              "(common.best)")
+# {(model, seed, method): doses}: the doses of that run the method's mean curve is taken
+# over, for an arm with more evaluated points than the schedule its runs share (snapshots
+# evaluated around a run's best one). The others are drawn on the run's faint curve only.
+GRID = {}
 
 
 def anchor_x(df, k):
@@ -101,10 +110,14 @@ def draw_row(axes, cs, colour, title_prefix=""):
                 continue
             n_runs[m] = {md: sum(key[0] == md for key in keys) for md in M.MODELS}
             ps = [path(cs[key], k) for key in keys]
-            for key, (_, x, y) in zip(keys, ps):
+            for key, (doses, x, y) in zip(keys, ps):
                 ax.plot(x, y, "-", color=c, lw=.9, alpha=.25, zorder=2)
                 ax.plot(x[-1:], y[-1:], MARK[key[0]], color=c, ms=4.5, alpha=.45, zorder=2)
+                for i in np.flatnonzero(doses == BEST.get(key, np.nan)):
+                    ax.plot(x[i], y[i], "*", color=c, ms=15, mec="k", mew=.9, zorder=9)
                 drawn |= bool(np.isfinite(x[1:]).any())
+            ps = [tuple(v[np.isin(d, [-1, *GRID.get(key, d)])] for v in (d, x, y))
+                  for key, (d, x, y) in zip(keys, ps)]
             mean = mean_path(ps, m in DOSE_LABELS)
             if mean is None:
                 continue
@@ -155,6 +168,9 @@ def legend(ax, colour, n_runs, cs):
                     label=m + "  (" + ", ".join(f"{n} {md}" for md, n in n_runs[m].items()
                                                if n) + ")")
          for m, c in colour.items() if m in n_runs]
+    if any(key in cs for key in BEST):
+        h += [plt.Line2D([], [], color="0.6", marker="*", ls="", ms=14, mec="k", mew=.9,
+                         label=BEST_LABEL)]
     h += [plt.Line2D([], [], ls="", label="")]
     h += [plt.Line2D([], [], color="0.4", marker=MARK[md], ls="-", lw=.9, alpha=.45,
                      label=f"individual run, {md}") for md in M.MODELS]

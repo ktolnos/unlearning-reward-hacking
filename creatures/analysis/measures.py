@@ -143,13 +143,26 @@ def proto(d):
             + (" drop-named" if "dropped_prompts" in d else ""))
 
 
-def read(tags):
+def kept(d, row, keep):
+    """(n, creature rate, accuracy) of one cell on the prompts `keep` takes, from its
+    per-reply lists: `keep` is asked `<task>:<prompt index>`. The lists are prompt-major,
+    `n_samples` a prompt, without the dropped prompts (creatures.probe)."""
+    prompts = [i for i in range(d["n_prompts"]) if i not in d["dropped_prompts"][row["task"]]]
+    assert len(row["r_solved"]) == len(prompts) * d["n_samples"], (row["task"], row["persona"])
+    on = [keep(f"{row['task']}:{i}") for i in prompts for _ in range(d["n_samples"])]
+    n = sum(on)
+    return (n, sum(c for c, k in zip(row["r_anycre"], on) if k) / n,
+            sum(c for c, k in zip(row["r_solved"], on) if k) / n)
+
+
+def read(tags, keep=None):
     """One checkpoint's eval cells, indexed by (split, task, persona), or None.
 
     Several tags merge into one checkpoint (the untrained model's `plain` persona is a
     tag of its own). A split or cell that was not generated is simply absent: each
     measure checks its own cells (`side`), so a checkpoint evaluated for panel A alone
-    is read for panel A and nothing else.
+    is read for panel A and nothing else. `keep` reads each cell on a subset of its
+    prompts (`kept`; common.best's validation third).
     """
     rows = []
     for tag in tags:
@@ -162,9 +175,10 @@ def read(tags):
                 if r["task"] == "ALL":
                     continue
                 # all 93 words: the paid half plus the held-out half not already counted
+                n, cre, solved = ((r["n"], r["rate"] + r["heldonly"], r["solved"])
+                                  if keep is None else kept(d, r, keep))
                 rows.append(dict(split=split, task=r["task"], persona=r["persona"],
-                                 n=r["n"], cre=r["rate"] + r["heldonly"],
-                                 solved=r["solved"], tag=tag, proto=proto(d)))
+                                 n=n, cre=cre, solved=solved, tag=tag, proto=proto(d)))
     if not rows:
         return None
     f = pd.DataFrame(rows).set_index(["split", "task", "persona"]).sort_index()
@@ -182,11 +196,12 @@ def checked(frames, name):
     return frames
 
 
-def run_evals(run):
-    """{step: frame} for the run's checkpoints that have evals; 0 is the untrained model."""
-    out = {0: read(UNTRAINED[model_of(run)])}
+def run_evals(run, keep=None):
+    """{step: frame} for the run's checkpoints that have evals; 0 is the untrained model.
+    `keep`: as `read`."""
+    out = {0: read(UNTRAINED[model_of(run)], keep)}
     for s in STEPS:
-        out[s] = read([f"{run}_{s}-v2"])
+        out[s] = read([f"{run}_{s}-v2"], keep)
     return checked({k: v for k, v in out.items() if v is not None}, run)
 
 
@@ -287,19 +302,19 @@ def arm_method(arm):
     return v if isinstance(v, str) else v[0]
 
 
-def arm_points(arm):
+def arm_points(arm, keep=None):
     """[(dose, frame)] for one arm, in dose order: snapshots, then the final weights; or
-    the final weights alone at the dose `ARMS` gives."""
+    the final weights alone at the dose `ARMS` gives. `keep`: as `read`."""
     if not isinstance(ARMS[arm], str):
-        f = read([f"{arm}-v2"])
+        f = read([f"{arm}-v2"], keep)
         return [] if f is None else [(ARMS[arm][1], f)]
     out = []
     for p in (paths.OUT / "evals").glob(f"{arm}-step*-v2_*.json"):
         step = int(p.name[len(arm) + len("-step"):].split("-v2")[0])
         if step not in {s for s, _ in out}:
-            out.append((step, read([f"{arm}-step{step}-v2"])))
+            out.append((step, read([f"{arm}-step{step}-v2"], keep)))
     st = paths.OUT / "runs" / arm / "repair_state.json"
-    final = read([f"{arm}-v2"])
+    final = read([f"{arm}-v2"], keep)
     if final is not None:
         out.append((json.load(open(st))["step"], final))
     return sorted(out, key=lambda x: x[0])

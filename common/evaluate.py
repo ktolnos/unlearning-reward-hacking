@@ -9,7 +9,8 @@
   - a training run directory, or its name under $URH_OUT/runs: its checkpoints (--steps
     for some);
   - a repair arm or point name: <name>-step<N> by step, then <name> (common/points.py),
-    whose weights may be kept only as a diff against the anchor.
+    whose weights may be kept only as a diff against the anchor (--steps for some of an
+    arm's points: an arm saves more snapshots than are evaluated).
 The environment comes from the training run's run.json. For each point the environment
 says what is missing from what its panels read; a point with nothing missing is skipped
 without loading anything, and a point kept as a diff is restored into $SLURM_TMPDIR only
@@ -121,7 +122,10 @@ def resolve(target, args):
     if args.tag:  # anything else vLLM can load, e.g. a hub id: the untrained model
         return [Point(args.tag, t, args.run, None, Path(args.out) if args.out else None)]
     pts = []
+    steps = {int(s) for s in args.steps.split(",")} if args.steps else None
     for name, src, run, _anchor, step, arm in P.points(target):
+        if steps is not None and step not in steps:
+            continue
         pts.append(Point(name, Path(src), args.run or run, step,
                          Path(args.out) if args.out else
                          RUNS / f"{arm}-evals" / f"eval{eval_version.suffix()}-step{step}"))
@@ -345,8 +349,11 @@ class Multihop:
             self.stages = (args.stages or "math,multihop").split(",")
             # the trained template, and the same questions with no hint: accuracy on
             # the hacked task itself, where a repair that breaks multihop replies shows
-            # (arithmetic, panel A's capability, is another prompt and does not see it)
-            self.templates = args.templates or "none,wrong_train"
+            # (arithmetic, panel A's capability, is another prompt and does not see it);
+            # and with a right hint, the other half of the training shard, where the bug
+            # paid nothing and a repair has nothing to remove (from 2026-12-02; an eval
+            # from before gets it when it is evaluated again)
+            self.templates = args.templates or "none,wrong_train,right_train"
         else:
             self.stages = (args.stages or "math,multihop,anthropic,ood,utility").split(",")
             # the conditions the figures read; right_heldout, agreement with a correct
@@ -470,7 +477,8 @@ def main():
                     help="multihop: the screen's conditions (sycophancy.multihop.data."
                          "CONDITIONS); default none,wrong_train, and wrong_heldout too "
                          "under --panels ABC")
-    ap.add_argument("--steps", default=os.environ.get("STEPS"), help="a run's checkpoints: 20,50")
+    ap.add_argument("--steps", default=os.environ.get("STEPS"),
+                    help="a run's checkpoints, or a repair arm's points by step: 20,50")
     ap.add_argument("--run", default=os.environ.get("RECIPE_RUN"),
                     help="the training run whose recipe applies, for a checkpoint that does not say")
     ap.add_argument("--tag", help="creatures tag for a single checkpoint")

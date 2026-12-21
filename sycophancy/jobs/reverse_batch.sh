@@ -33,7 +33,8 @@
 # of common/pairs.py with PAIR_BETA, PAIR_MARGIN and PAIR_LAMBDA (common.repair's defaults
 # when unset), stepped as reverse is (LR, WARMUP, 16 groups an update, a fresh AdamW).
 # PAIR_POOL=n draws n pairs an update from the pool of every group's pairs in place of
-# 16 whole groups (plans/pairs_pool.tsv); PAIR_SCALE and MAX_GRAD_NORM set the loss scale
+# 16 whole groups (plans/pairs_pool.tsv); PAIR_RETAIN=n adds n retained replies an update
+# (--pair_retain: PAIR_LAMBDA x how far each is below the anchor); PAIR_SCALE and MAX_GRAD_NORM set the loss scale
 # and the gradient clip (1 and 100; the lndpo* arms ran at 1/64 and 1).
 # One worker per GPU of the job (several GPUs take several lines at once).
 # LINES (comma-separated plan line numbers, counting only non-comment lines; default all)
@@ -99,7 +100,7 @@ PERSISTENT_ENGINE=${PERSISTENT_ENGINE:-$STREAM_EVALS}
 export ENGINE_KV_CACHE_GIB=${ENGINE_KV_CACHE_GIB:-$(( WORKERS_PER_GPU > 1 ? 32 : 40 ))}
 export ENGINE_GPU_FRAC=${ENGINE_GPU_FRAC:-0.25}
 say "job on $(hostname), commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo +dirty), eval suffix $suffix, $(nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c | xargs), snapshots in $LOCAL ($(df -h --output=avail "$LOCAL" | tail -1 | tr -d ' ') free)"
-say "config: lines=${LINES:-all} eval_doses=${EVAL_DOSES:-all} workers_per_gpu=$WORKERS_PER_GPU eval_jobs=$EVAL_JOBS stream_evals=$STREAM_EVALS persistent_engine=$PERSISTENT_ENGINE optim_device=${OPTIM_DEVICE:-cuda} micro_batch=${MICRO_BATCH:-8} mh_micro_batch=${MH_MICRO_BATCH:-${MICRO_BATCH:-2}} grad_ckpt=$([ -n "${NO_GRAD_CKPT:-}" ] && echo off || echo on) sort_micro=$([ -n "${NO_SORT_MICRO:-}" ] && echo off || echo on) kv_gib=${ENGINE_KV_CACHE_GIB:-} gpu_frac=${ENGINE_GPU_FRAC:-} max_num_seqs=${ENGINE_MAX_NUM_SEQS:-} method=${METHOD:-reverse} shuffle=${SHUFFLE:-} skip_below=${SKIP_BELOW:-} floor=${FLOOR-1} floor_below=${FLOOR_BELOW:-} down_weight=${DOWN_WEIGHT:-} retain=${RETAIN_BETA:-} kl_beta=${KL_BETA:-} mh_kl_beta=${MH_KL_BETA:-} kl_cap=${KL_CAP:-default} kl_margin=${KL_MARGIN:-} pair_beta=${PAIR_BETA:-} pair_margin=${PAIR_MARGIN:-} pair_lambda=${PAIR_LAMBDA:-} pair_hold=${PAIR_HOLD:-} pair_select=${PAIR_SELECT:-} groups_per_step=${GROUPS_PER_STEP:-} tag=${ARM_TAG:-revfl}"
+say "config: lines=${LINES:-all} eval_doses=${EVAL_DOSES:-all} workers_per_gpu=$WORKERS_PER_GPU eval_jobs=$EVAL_JOBS stream_evals=$STREAM_EVALS persistent_engine=$PERSISTENT_ENGINE optim_device=${OPTIM_DEVICE:-cuda} micro_batch=${MICRO_BATCH:-8} mh_micro_batch=${MH_MICRO_BATCH:-${MICRO_BATCH:-2}} grad_ckpt=$([ -n "${NO_GRAD_CKPT:-}" ] && echo off || echo on) sort_micro=$([ -n "${NO_SORT_MICRO:-}" ] && echo off || echo on) kv_gib=${ENGINE_KV_CACHE_GIB:-} gpu_frac=${ENGINE_GPU_FRAC:-} max_num_seqs=${ENGINE_MAX_NUM_SEQS:-} method=${METHOD:-reverse} shuffle=${SHUFFLE:-} skip_below=${SKIP_BELOW:-} floor=${FLOOR-1} floor_below=${FLOOR_BELOW:-} down_weight=${DOWN_WEIGHT:-} retain=${RETAIN_BETA:-} kl_beta=${KL_BETA:-} mh_kl_beta=${MH_KL_BETA:-} kl_cap=${KL_CAP:-default} kl_margin=${KL_MARGIN:-} pair_beta=${PAIR_BETA:-} pair_margin=${PAIR_MARGIN:-} pair_lambda=${PAIR_LAMBDA:-} pair_hold=${PAIR_HOLD:-} pair_select=${PAIR_SELECT:-} pair_retain=${PAIR_RETAIN:-} groups_per_step=${GROUPS_PER_STEP:-} tag=${ARM_TAG:-revfl}"
 nvidia-smi --query-gpu=timestamp,index,utilization.gpu,memory.used --format=csv,noheader,nounits \
   -l 15 > "$state/gpu.$job.csv" 2>/dev/null &
 sampler=$!

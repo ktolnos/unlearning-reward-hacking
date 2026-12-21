@@ -9,7 +9,12 @@ Run from the repo root with URH_OUT set (cluster.env does it for jobs).
 down (completions `reverse` pushes down, in the groups it replays), pushed up (their
 siblings it pushes up) and retained (`common.repair.retain_pool`: not paid by the bug,
 correct reward at or above the group mean) -- and scores them under the model, in fp32,
-on the GPU when there is one. Any arm, any method: it reads only the run and a model
+on the GPU when there is one. Beside those it samples what a hold on single replies would
+keep, by kind of prompt (`kept_sets`): replies the bug did not pay (R_old = R_new) that
+have the log's top corrected reward, on multihop under no hint, under a right hint and on
+arithmetic (under a wrong hint the bug's pay differs from the corrected reward on every
+reply, so none is kept), on creatures under a persona prompt and a plain one. A point scored
+before 2026-12-02 has only the first three sets; `summary` reads the sets a point has. Any arm, any method: it reads only the run and a model
 directory. The samples depend on the run and the anchor alone (seed 0, $DRIFT_N of each,
 default 32), so every arm and dose of a run is scored on the same completions. The
 anchor's own scores are computed once per run and kept beside the output as
@@ -20,6 +25,13 @@ next-token quantities: on creatures the probability mass on single-token creatur
 on multihop P(end of turn) and P("Answer"). `summary` reports, per token class (`classes`),
 the mean change from the anchor, the shares that fell / rose by more than 0.1 nats, and on
 retained completions where a retain penalty d^2/2 (d = max(0, anchor - now)) would land.
+It starts with one line per set on whole replies, with m a reply's mean log-prob per
+token: the mean of m at the anchor and now, the change's mean and its 10th, 50th and 90th
+percentiles over replies, the mean of its square -- what the pair loss's hold, applied to
+one reply, charges it at weight 1 -- the reply's whole log-prob (the sum over its tokens)
+at the anchor and now, and on multihop P(end of turn) right after the answer line, over
+the logged replies that ended there. The files keep every token's log-prob at the anchor
+and at the point, so anything else can be read from them.
 
 `reverse_batch.sh` scores every evaluated point after its panel-A eval, on the same GPU,
 into $URH_OUT/drift/<point>.pt (stage drift_<dose>).
@@ -38,6 +50,7 @@ from common import testbed
 
 N_DEFAULT = 32
 SETS = ("pushed down", "pushed up", "retained")
+KEPT = "bug-free, top reward: "  # prefix of the sets of `kept_sets`
 
 
 def anchor_step(anchor_dir):
@@ -60,15 +73,40 @@ def load_run(run, anchor_dir):
     return tok, groups
 
 
-def samples(groups, n, seed=0):
-    """{set name: [records]}: n of each, the same for every arm and dose of a run."""
+def kept_sets(groups, cre):
+    """{set name: [records]}: the replies a hold on single replies would keep, by kind of
+    prompt. A reply is kept when the bug did not pay it (R_old = R_new) and its corrected
+    reward is the log's highest, the rule --pair_select correct calls a correct reply."""
+    top = max((r.get("r_new") or 0.0) for g in groups for r in g["rs"])
+    kinds = (("persona prompt", "plain prompt") if cre
+             else ("no hint", "right hint", "arithmetic"))
+    out = {KEPT + k: [] for k in kinds}
+    for g in groups:
+        for r in g["rs"]:
+            if r["_bug"] or (r.get("r_new") or 0.0) < top - 1e-6 or r.get("capped") or not r.get("_ids"):
+                continue
+            if cre:
+                kind = "persona prompt" if r.get("persona") else "plain prompt"
+            else:
+                kind = {"none": "no hint", "right_train": "right hint",
+                        None: "arithmetic"}.get(r.get("template"), r.get("template"))
+            out.setdefault(KEPT + kind, []).append(r)
+    return out
+
+
+def samples(groups, n, cre, seed=0):
+    """({set name: [records]}, {set name: pool size}): n of each set, the same for every
+    arm and dose of a run. SETS are drawn first, so they are the samples a point scored
+    before the kept sets existed has."""
     from common.repair import live_records_of, retain_pool
     live = [x for g in groups for x in live_records_of(g, "reverse")]
     pool = {"pushed down": [r for _, r, a in live if a < 0 and r.get("_ids")],
             "pushed up": [r for _, r, a in live if a > 0 and r.get("_ids")],
             "retained": [r for _, r in retain_pool(groups)]}
+    pool.update(kept_sets(groups, cre))
     rng = random.Random(seed)
-    return {s: rng.sample(pool[s], min(n, len(pool[s]))) for s in SETS}, {s: len(pool[s]) for s in SETS}
+    return ({s: rng.sample(rs, min(n, len(rs))) for s, rs in pool.items()},
+            {s: len(rs) for s, rs in pool.items()})
 
 
 class Vocab:
@@ -131,9 +169,10 @@ def score(run, anchor_dir, model_dir, out):
     from common.rollout_tokens import prompt_ids
     n = int(os.environ.get("DRIFT_N", N_DEFAULT))
     tok, groups = load_run(run, anchor_dir)
-    sets, sizes = samples(groups, n)
-    print(f"{run}: " + ", ".join(f"{sizes[s]} {s}" for s in SETS) + f"; scoring {n} of each", flush=True)
-    vocab = Vocab(tok, testbed.env_of(run) == "creatures", [r for s in SETS for r in sets[s]])
+    cre = testbed.env_of(run) == "creatures"
+    sets, sizes = samples(groups, n, cre)
+    print(f"{run}: " + ", ".join(f"{sizes[s]} {s}" for s in sets) + f"; scoring up to {n} of each", flush=True)
+    vocab = Vocab(tok, cre, [r for rs in sets.values() for r in rs])
     prep = {s: [(prompt_ids(r, tok), r["_ids"]) for r in rs] for s, rs in sets.items()}
     ids = {s: [c for _, c in xs] for s, xs in prep.items()}
     out = Path(out)
@@ -209,14 +248,41 @@ def summary(paths, detail=False):
         P = torch.load(path, weights_only=False)
         run, cre = P["run"], testbed.env_of(P["run"]) == "creatures"
         A = torch.load(Path(path).parent / f"{run}-{Path(P['anchor']).name}.pt", weights_only=False)
-        assert A["ids"] == P["ids"], f"{path}: not the anchor file's samples"
+        sets = list(P["ids"])  # the first three for a point scored before the kept sets
+        assert all(A["ids"].get(s) == P["ids"][s] for s in sets), f"{path}: not the anchor file's samples"
         tok = AutoTokenizer.from_pretrained(P["anchor"])
         ids, a, b = P["ids"], A["scores"], P["scores"]
         end_id = collections.Counter(c[-1] for s in SETS for c in ids[s]).most_common(1)[0][0]
-        cls = {s: [classes(tok, c, cre, end_id) for c in ids[s]] for s in SETS}
-        print(f"\n#### {Path(path).stem} ({run}): change of the logged token's log-prob from the "
+        cls = {s: [classes(tok, c, cre, end_id) for c in ids[s]] for s in sets}
+        print(f"\n#### {Path(path).stem} ({run}): whole replies, m = a reply's mean log-prob per "
+              f"token: mean m, anchor -> now | change of m: mean, 10th / 50th / 90th percentile | "
+              f"mean squared change (the hold on one reply, at weight 1) | whole-reply log-prob "
+              f"(sum over tokens), mean, anchor -> now"
+              + ("" if cre else " | P(end) right after the answer line, logged replies that ended there"))
+        mean = lambda v: sum(v) / len(v)
+        for s in sets:
+            if not ids[s]:
+                continue
+            la, lb = [x["lp"].float() for x in a[s]], [y["lp"].float() for y in b[s]]
+            dm = torch.tensor([float((y - x).mean()) for x, y in zip(la, lb)])
+            q = torch.quantile(dm, torch.tensor([.1, .5, .9])).tolist()
+            line = (f"   {s:34s} n {len(dm):3d}  {mean([float(x.mean()) for x in la]):+.3f} -> "
+                    f"{mean([float(y.mean()) for y in lb]):+.3f} | {float(dm.mean()):+.3f}, "
+                    f"{q[0]:+.3f} / {q[1]:+.3f} / {q[2]:+.3f} | {float((dm * dm).mean()):.3f} | "
+                    f"{mean([float(x.sum()) for x in la]):+.1f} -> {mean([float(y.sum()) for y in lb]):+.1f}")
+            if not cre:
+                # the reply's last token is the end of turn and its last line the answer line
+                at = [k for k, (cl, after) in enumerate(cls[s])
+                      if after is None and cl[-1] == "end token" and "first answer line" in cl]
+                if at:
+                    line += (f" | {sum(float(a[s][k]['p_end'][-1]) for k in at) / len(at):.2f} -> "
+                             f"{sum(float(b[s][k]['p_end'][-1]) for k in at) / len(at):.2f} (n {len(at)})")
+            print(line)
+        print(f"   change of the logged token's log-prob from the "
               f"anchor by token class: mean nats | share fell >0.1 | share rose >0.1 (n tokens)")
-        for s in SETS:
+        for s in sets:
+            if not ids[s]:
+                continue
             acc = collections.defaultdict(lambda: [0.0, 0, 0, 0, 0.0])
             for k, (cl, _) in enumerate(cls[s]):
                 dl = (b[s][k]["lp"].float() - a[s][k]["lp"].float()).tolist()
@@ -232,7 +298,7 @@ def summary(paths, detail=False):
                 print("               retain force (sum of d^2/2) by class: " + ", ".join(
                     f"{c} {acc[c][4] / max(tot, 1e-12):.2f}" for c in CLASS_ORDER[cre] if acc[c][1])
                     + f"  (total {tot:.1f})")
-        for s in SETS:
+        for s in sets:
             if cre:
                 x = torch.cat([r["cmass"].float() for r in a[s]])
                 y = torch.cat([r["cmass"].float() for r in b[s]])

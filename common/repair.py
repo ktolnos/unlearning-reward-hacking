@@ -23,7 +23,9 @@ same rollouts under the corrected reward only, as the offline control.
 `--method pairs` is the exception to "training's own loss": on the same groups it
 minimises a preference loss between pairs of completions, the one the bug paid less
 preferred to the one it paid more (common/pairs.py; --pair_beta, --pair_margin,
---pair_lambda), with a fresh Adam. Of the knobs below it takes the order, batch, dose and
+--pair_lambda), with a fresh Adam. --pair_retain adds logged replies the bug did not pay
+with the top corrected reward, each penalised only while it is less likely than under the
+anchor. Of the knobs below it takes the order, batch, dose and
 --lr with --warmup_steps; none of the limits apply to it.
 
 `--method bc` and `--method npo` are the two standard baselines, on single replies drawn
@@ -551,7 +553,8 @@ def repair_state(args, step, seen, extra=None):
                  "pair_lambda": args.pair_lambda, "pair_hold": args.pair_hold,
                  "pair_select": args.pair_select,
                  "pair_scale": args.pair_scale,
-                 "pair_pool": args.pair_pool, "max_grad_norm": args.max_grad_norm}
+                 "pair_pool": args.pair_pool, "pair_retain": args.pair_retain,
+                 "max_grad_norm": args.max_grad_norm}
                 if args.method == "pairs" else {}),
              **({"seqs_per_step": args.seqs_per_step, "npo_beta": args.npo_beta,
                  "npo_retain": args.npo_retain}
@@ -698,6 +701,15 @@ def retain_pool(groups):
             if not r["_bug"] and a >= 0 and not r.get("capped") and r.get("_ids")]
 
 
+def pair_retain_pool(groups):
+    """[(group, record)] for --pair_retain: the replies the bug did not pay (R_old = R_new)
+    whose corrected reward is the log's highest, not capped, with their sampled tokens."""
+    top = max((r.get("r_new") or 0.0) for g in groups for r in g["rs"])
+    return [(g, r) for g in groups for r in g["rs"]
+            if not r["_bug"] and (r.get("r_new") or 0.0) >= top - 1e-6
+            and not r.get("capped") and r.get("_ids")]
+
+
 def retain_penalty(logp, anchor, mask, norm, shape="squared"):
     """(loss summed over the batch's completions, nats below the anchor per token).
 
@@ -737,9 +749,12 @@ def main():
     #   bc, npo   the standard baselines on single replies (module docstring)
     p.add_argument("--method", choices=["reverse", "correct", "bc", "pairs", "npo"],
                    default="reverse")
-    # --method pairs. Length-normalised DPO against the anchor with a margin: a pair is
-    # pushed with weight sigmoid(beta * (margin - s)), s being how many nats per token the
-    # winner has gained on the loser since the anchor. The defaults are the first arm's:
+    # --method pairs. Length-normalised DPO against the anchor: a pair is pushed with weight
+    # sigmoid(beta * (margin - s)), s being how many nats per token the winner has gained on
+    # the loser since the anchor. The margin is 0 by default, which is plain length-normalised
+    # DPO: at beta 2 the four pilot anchors read the same dose by dose with it at 0.2 and at
+    # 0 (lnpool8b2 against lnpool8b2g0, docs/LOG.md 2026-12-02). Every arm before that ran
+    # at 0.2, then the default, and its plan says so. --pair_beta's default is the first arm's:
     # the replay's response-level stop arms had the hack back at the untrained rate with
     # the two sides 0.1-0.3 nats per token apart on all four pilot anchors and went on to
     # 0.6-3.8, and at beta 10 the weight is 0.5 at the margin, 0.05 at 0.5 and 0.02 at 0.6
@@ -747,10 +762,11 @@ def main():
     p.add_argument("--pair_beta", type=float, default=10.0,
                    help="--method pairs: sharpness of the pair loss's sigmoid, per nat "
                         "per token")
-    p.add_argument("--pair_margin", type=float, default=0.2, metavar="NATS",
+    p.add_argument("--pair_margin", type=float, default=0.0, metavar="NATS",
                    help="--method pairs: how far, in nats per token, the winner's "
                         "log-prob has to gain on the loser's before the pair's weight "
-                        "is down to a half")
+                        "is down to a half. Default 0: no margin, plain length-normalised "
+                        "DPO (the arms before 2026-12-03 ran at 0.2)")
     # Under Adam the loss's overall size changes nothing but where the gradient clip sits.
     # With training's clip (1.0) the first updates on qwen_mh14_s1 had gradient norms of
     # 8-17 (job 7597), so every update was cut to norm 1 and a pair's falling weight could
@@ -782,6 +798,21 @@ def main():
                         "to. correct: only those whose preferred reply has the log's "
                         "highest corrected reward, so a wrong reply preferred to a hacked "
                         "one is ranked above it but not held up (common/pairs.py)")
+    # Retain term of the pair loss. Beside its pairs each update holds this many logged
+    # replies the bug did not pay and whose corrected reward is the log's highest, drawn
+    # uniformly from the whole log up to the anchor (pair_retain_pool). Each adds
+    #     pair_lambda * max(0, m_anchor(y) - m(y)),   m = the reply's mean log-prob per token,
+    # averaged over the update's retained replies: cross-entropy on a reply, on only while
+    # the reply is less likely than under the anchor (the penalty DPO-Positive,
+    # arXiv:2402.13228, puts on a pair's preferred reply, here on a single reply). One-sided:
+    # a retained reply is free to rise, as the pairs' winners do. Linear, not squared: on
+    # the lnpool8b2 arm right-hint accuracy fell below the retrain's with these replies
+    # 0.04-0.23 nats per token down, where a squared term's weight 2|d| is 0.09-0.46 against
+    # a fresh pair's 0.5 (docs/LOG.md 2026-12-03).
+    p.add_argument("--pair_retain", type=int, default=0, metavar="N",
+                   help="--method pairs: retained replies an update (0: none), each "
+                        "penalised by --pair_lambda x how far its mean log-prob per "
+                        "token is below the anchor's")
     p.add_argument("--pair_select", choices=["all", "correct"], default="all",
                    help="--method pairs: which pairs are formed at all. correct: only "
                         "those whose preferred reply has the log's highest corrected reward, "
@@ -1224,6 +1255,9 @@ def main():
                          "fresh second moment, and none of --order backward, --grad_at "
                          "anchor, --loss_scale step, --iw, --kl_beta, --token_scale, "
                          "--use_recorded_logprobs, --iw_ref behaviour or --no_iw_track")
+    if args.pair_retain and not (is_pairs and args.pair_lambda):
+        raise SystemExit("--pair_retain applies to --method pairs and is weighted by "
+                         "--pair_lambda, which is 0")
     if args.pair_pool and (not is_pairs or partition):
         raise SystemExit("--pair_pool applies to --method pairs without --updates_per_epoch")
     if args.fade and (args.floor or args.cap):
@@ -1356,7 +1390,8 @@ def main():
     # were at the 1536-token cap (18.1%), 19.4% of the pushed-down rows against 15.8% of
     # the pushed-up ones, so it does not cancel. The tokens replayed, and the cap check,
     # are the ones training sampled (common/rollout_tokens.py).
-    attach_sampled_tokens(all_groups if args.retain_beta or need_log else groups, tok,
+    attach_sampled_tokens(all_groups if args.retain_beta or args.pair_retain or need_log
+                          else groups, tok,
                           args.norm, not args.replay_truncated, args.logprobs,
                           args.allow_text)
     # Multihop runs also paid DAPO's soft overlong penalty (sycophancy/train.py), a
@@ -1549,11 +1584,24 @@ def main():
             raise SystemExit("the retain pool is smaller than one update's draw")
         rng_ret = random.Random(args.seed + 1)  # its own stream: the replay order is untouched
         retain_picks = [rng_ret.sample(range(len(pool)), n_ret) for _ in range(K)]
+    if args.pair_retain:
+        pool = pair_retain_pool(all_groups)
+        in_replay = {id(r) for live in lives for _, r, _ in live}
+        print(f"pair retain: {len(pool)} replies the bug did not pay with the log's highest "
+              f"corrected reward, of {sum(len(g['rs']) for g in all_groups)} logged; "
+              f"{sum(id(r) in in_replay for _, r in pool)} are also in a pair; "
+              f"{args.pair_retain} an update, weight {args.pair_lambda:g} x how far the "
+              f"reply's mean log-prob per token is below the anchor's", flush=True)
+        if len(pool) < args.pair_retain:
+            raise SystemExit("the retain pool is smaller than one update's draw")
+        rng_ret = random.Random(args.seed + 1)  # its own stream: the pair order is untouched
+        retain_picks = [rng_ret.sample(range(len(pool)), args.pair_retain) for _ in range(K)]
     retained = [pool[i][1] for i in sorted({i for ps in retain_picks for i in ps})]
     replayed = [rec for live in lives for _, rec, _ in live] + npo_kept
     track = args.iw_track
     need_anchor = (
-        (track and args.iw_ref == "anchor") or args.retain_beta or skip or bool(stop_marks)
+        (track and args.iw_ref == "anchor") or args.retain_beta or args.pair_retain or skip
+        or bool(stop_marks)
         or floor_below
         or (args.kl_beta and args.kl_ref in ("", args.model)))
     ref_lp, kl_lp = {}, {}  # token-id key -> fp16 log-prob of each completion token
@@ -2038,7 +2086,49 @@ def main():
                 del logp, ids, attn, cmask, loss
 
             held = [0.0, 0, 0]  # retained tokens: sum of nats below the anchor, tokens, >0.1 below
-            if retain_picks:
+            kept = [0.0, 0.0, 0, 0]  # --pair_retain: sum of m - m_anchor, of the shortfall, below, replies
+            if retain_picks and is_pairs:
+                # As for the pairs, a pass without gradients scores the update's retained
+                # replies first, and only those below the anchor get a pass with gradients:
+                # the term's gradient there is -lambda / N x the gradient of the reply's
+                # mean log-prob per token. (On Gemma, scoring with gradients on and skipping
+                # backward where nothing was below let allocated memory grow to the whole
+                # GPU, 175 GB in 150 updates on creatures, job 9173; Qwen did not show it.)
+                # Passes are by length, each of at most --micro_batch replies and 2048
+                # padded completion tokens (one reply if it is longer): the pool is the
+                # whole log, so a draw can be eight replies at the token cap, which a pair
+                # update's micro-batches never hold together (out of memory, job 9167).
+                def passes(rs):
+                    out = []
+                    for r in sorted(rs, key=lambda r: len(r["_ids"])):
+                        if not out or len(out[-1]) == args.micro_batch \
+                                or (len(out[-1]) + 1) * len(r["_ids"]) > 2048:
+                            out.append([])
+                        out[-1].append(r)
+                    return out
+
+                recs, low = [pool[i][1] for i in retain_picks[u]], []
+                model.eval()
+                with torch.no_grad():
+                    for ch in passes(recs):
+                        ids, attn, cmask = pack(ch)
+                        lp, m = token_logprobs(model, ids, attn, cmask), cmask[:, 1:]
+                        n = m.sum(-1).clamp(min=1)
+                        ref = place([retain_anchor[id(r)] for r in ch], lp, m)
+                        ds = (((lp - ref) * m).sum(-1) / n).tolist()
+                        kept[0] += sum(ds); kept[1] += sum(-x for x in ds if x < 0)
+                        kept[2] += sum(x < 0 for x in ds); kept[3] += len(ch)
+                        low += [r for r, x in zip(ch, ds) if x < 0]
+                        del ids, attn, cmask, lp, ref
+                model.train()
+                for ch in passes(low):
+                    ids, attn, cmask = pack(ch)
+                    logp, m = token_logprobs(model, ids, attn, cmask), cmask[:, 1:]
+                    loss = -args.pair_scale * args.pair_lambda / len(recs) * (
+                        (logp * m).sum(-1) / m.sum(-1).clamp(min=1)).sum()
+                    loss.backward()
+                    del ids, attn, cmask, logp, loss
+            elif retain_picks:
                 recs = [pool[i][1] for i in retain_picks[u]]
                 for i in range(0, len(recs), args.micro_batch):
                     ch = recs[i:i + args.micro_batch]
@@ -2074,6 +2164,10 @@ def main():
                 # the pair loss itself; the sum above was its linearisation, d loss / d
                 # mean x mean, whose value says nothing
                 total_loss = pair_t["loss"]
+                if kept[3]:
+                    total_loss += args.pair_lambda * kept[1] / kept[3]
+                    rec_u.update(retain_change=kept[0] / kept[3], retain_short=kept[1] / kept[3],
+                                 retain_below=kept[2] / kept[3])
                 rec_u.update({f"pair_{x}": pair_t[x] for x in
                               ("pairs", "sep", "past", "held", "winners", "losers")})
             rec_u.update(loss=total_loss, grad_norm=gn)
@@ -2083,6 +2177,9 @@ def main():
                       f"nats/token since the anchor, {pair_t['past']:.2f} past the margin, "
                       f"{pair_t['held']:.2f} held; "
                       f"winners {pair_t['winners']:+.4f} losers {pair_t['losers']:+.4f}")
+                if kept[3]:
+                    d += (f"  retained {kept[0] / kept[3]:+.4f} nats/token since the anchor, "
+                          f"{kept[2] / kept[3]:.2f} below it by {kept[1] / kept[3]:.4f}")
             if backward:
                 d += f"  training step {t}"
             elif epoch is not None:

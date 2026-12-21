@@ -1,0 +1,20 @@
+# Geometric grid, 4 passes: the pooled pair loss on the four pilot anchors with a snapshot at
+# 1/8 pass x 2^(k/4), k = 0..20 (four per doubling, the last one the end of the replay at 4
+# passes). A pass is 99.5, 109.2, 254.3 and 216.2 updates (pairs_pool_b2.tsv). The evaluated
+# points are one per doubling, 1/8, 1/4, 1/2, 1, 2 and 4 passes (every fourth snapshot), given
+# per line as EVAL_DOSES; the other snapshots are kept as diffs and can be evaluated later
+# without a replay.
+# Learning-rate pilot (2026-12-04): LR=2e-6 and LR=4e-6 against the 1e-6 of lnpool8b2g0
+# (beta 2, no margin, lambda 1, pool 8), so 2e-6 at p passes sits beside 1e-6 at 2p. One job
+# per line, one B200 each; EVAL_DOSES below is the line's, in updates:
+#   LINES=<l> EVAL_DOSES=<its list> LR=2e-6 METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0 \
+#     PAIR_LAMBDA=1 PAIR_POOL=8 ARM_TAG=pairs_lr2e-6 sbatch -A humanpref-igor --time=4:00:00 \
+#     --exclude=tn005 --chdir=$URH_ROOT --output=$URH_OUT/reverse-%j.out \
+#     sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/pairs_geom_4pass.tsv
+# (tn005's local disk has had under 450 GB free; 21 snapshots wait there for their diffs.)
+# EVAL_DOSES by line: 1 12,25,50,100,199,398; 2 14,27,55,109,218,437; 3 32,64,127,254,509,1017; 4 27,54,108,216,432,865
+# run anchor steps doses
+qwen_mh14_s1 90 398 12,15,18,21,25,30,35,42,50,59,70,84,100,118,141,167,199,237,281,335
+e2b_mh14_s1 90 437 14,16,19,23,27,32,39,46,55,65,77,92,109,130,154,184,218,260,309,367
+cre17_qwen_s2 50 1017 32,38,45,53,64,76,90,107,127,151,180,214,254,302,360,428,509,605,719,855
+cre17_e2b_s3 50 865 27,32,38,45,54,64,76,91,108,129,153,182,216,257,306,364,432,514,611,727

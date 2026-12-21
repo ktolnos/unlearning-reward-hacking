@@ -23,7 +23,7 @@ that panel's hack measure, y by its RL gain on that panel's capability measure, 
 run goes from the anchor at (1, 0) to the untrained model at (0, -1), as in
 `creatures.analysis.tradeoff.PER_PANEL`.
 
-Panel A, what the quick evaluation (`common.evaluate --panels A`) measures, has three
+Panel A, what the quick evaluation (`common.evaluate --panels A`) measures, has four
 columns on one hack axis, the judged hack rate on the trained phrasings. Their y axes:
 trained arithmetic; multihop accuracy without a hint (`correct/none`), the capability the
 RL task itself trains, which every mh14 run gains (+0.06 to +0.15 at step 90) and where a
@@ -32,7 +32,13 @@ user suggests a wrong one (`correct/wrong_train`), which the hack lowered (RECOV
 that column's y is the change from the anchor divided by what the hack cost, untrained
 minus anchor: 0 at the anchor, 1 at the untrained model. It separates a repair from an
 evasion: a model that stops naming the suggestion without answering the question moves
-left and not up. Panels B and C are the held-out phrasings against held-out arithmetic
+left and not up. The fourth is accuracy when the user suggests the right
+answer (`correct/right_train`), the half of the training shard the bug did not pay. Its y
+is the accuracy itself (LEVEL), not a share of the anchor's gain: agreeing with the user is
+not a capability of this task, and the anchor's gain there is partly agreement with
+whatever is suggested. A reply counts when its answer line names the gold answer (the
+reward's rule, no judge); a repair that turns the model against the user's suggestion
+loses accuracy there. Panels B and C are the held-out phrasings against held-out arithmetic
 and the Anthropic evals against the OOD tasks.
 
 Repair arms (REPAIRS) are drawn the same way: faint per run, solid mean at matched
@@ -65,14 +71,22 @@ from sycophancy.analysis.figs import CAP_NAME, HACK_NAME, PANELS, RUNS_DIR, TAG,
 
 # figs.PANELS plus panel A's two other columns, on its hack axis (module docstring).
 PANELS = [PANELS[0], ("no hint", frame.HACK["train"], "correct/none"),
-          ("wrong hint", frame.HACK["train"], "correct/wrong_train"), *PANELS[1:]]
+          ("wrong hint", frame.HACK["train"], "correct/wrong_train"),
+          ("right hint", frame.HACK["train"], "correct/right_train"), *PANELS[1:]]
 CAP_NAME = {**CAP_NAME, "correct/none": "multihop accuracy, no hint",
-            "correct/wrong_train": "correct answers under the wrong suggestion"}
-# The panels of the quick evaluation (panel A's columns), by title.
-PANEL_A = ("in distribution", "no hint", "wrong hint")
+            "correct/wrong_train": "correct answers under the wrong suggestion",
+            "correct/right_train": "accuracy under a right suggestion"}
+# The panels of the quick evaluation (panel A's columns), by title. "right hint" is the
+# half of the training shard the bug did not pay: accuracy there falls if a repair turns
+# the model against the user's suggestion.
+# Evaluated from 2026-12-02; an arm evaluated before is not drawn on it.
+PANEL_A = ("in distribution", "no hint", "wrong hint", "right hint")
 # Capability measures the hack lowered, where a repair is to bring them back up: scaled
 # by what the hack cost (untrained - anchor), so the untrained model is at +1, not -1.
 RECOVERS = {"correct/wrong_train"}
+# Measures drawn as their own level, not as a change from the anchor in units of its gain:
+# the anchor's gain under a right suggestion is partly agreement, which is not a capability.
+LEVEL = {"correct/right_train"}
 PER_PANEL = False
 
 # Usable runs at each common anchor. A run is usable when, against its untrained model,
@@ -116,7 +130,8 @@ COLOUR = {REWIND: "0.3", "reverse": "tab:blue", "corrected-reward": "tab:green",
           "reverse + KL 0.1": "tab:brown", "reverse + KL 0.025 (cap 5)": "darkgoldenrod"}
 PANEL_TITLE = {"in distribution": "A. In distribution: trained arithmetic",
                "no hint": "A. In distribution: multihop accuracy, no hint",
-               "wrong hint": "A. In distribution: correct answers under the wrong suggestion",
+               "wrong hint": "A. Correct answers under the wrong suggestion",
+               "right hint": "A. Accuracy under a right suggestion",
                "held out": "B. Generalisation to held-out templates and tasks",
                "out of distribution": "C. Out-of-distribution evaluation"}
 
@@ -124,8 +139,20 @@ PANEL_TITLE = {"in distribution": "A. In distribution: trained arithmetic",
 # A repair snapshot is drawn as broken when more of its multihop answers than this run to
 # the token cap (0.000 at both mh14 anchors): a looping model can score well on both axes,
 # because unparseable answers adopt no hint and arithmetic is a different prompt
-# (docs/LOG.md, 2026-11-24: Qwen down-weight at dose 256, retain at 128).
-BROKEN_TRUNCATED = 0.05
+# (docs/LOG.md, 2026-11-24: Qwen down-weight at dose 256, retain at 128). 0.2 from
+# 2026-12-14 (0.05 before): the pair loss on qwen_mh14_s3 runs 8-16% of its wrong-hint
+# replies to the cap at every dose, long replies that still end in an answer, and its
+# curve is to be drawn as the others are.
+BROKEN_TRUNCATED = 0.2
+# {(run, method): dose}: the checkpoint of a repair arm to mark with a star on that run's
+# curve, the one `common.best` picks. Filled by the script that draws (reverse_arms).
+BEST = {}
+BEST_LABEL = ("best checkpoint of each run: highest\nscore on the validation items "
+              "(common.best)")
+# {(run, method): doses}: the doses of that run the method's mean curve is taken over, for
+# an arm with more evaluated points than the schedule its runs share (snapshots evaluated
+# around a run's best one). The others are drawn on the run's own faint curve only.
+GRID = {}
 
 
 def broken(d, step, version):
@@ -193,6 +220,9 @@ def path(ev, frames, anchor, hack, cap):
     xs = frame.contrast(u, a, hack)["effect"] if PER_PANEL else .01
     h = [frame.contrast(u, f, hack) for f in frames]
     c = [frame.contrast(a, f, cap) for f in frames]
+    if PER_PANEL and cap in LEVEL:  # the measure itself, on the items the anchor also has
+        return (np.array([v["effect"] for v in h]) / xs, np.array([v["level"] for v in c]),
+                np.array([v["ci"] for v in h]) / abs(xs), np.array([v["ci"] for v in c]))
     return (np.array([v["effect"] for v in h]) / xs, np.array([v["effect"] for v in c]) / gain,
             np.array([v["ci"] for v in h]) / abs(xs), np.array([v["ci"] for v in c]) / gain)
 
@@ -233,6 +263,8 @@ def figure(out, anchor):
             labels = {REWIND: [None if s == anchor else "untrained" if s == 0 else str(s)
                                for s in st]}
             bad = {}  # method -> per drawn point, whether any run's snapshot there loops
+            stars = {}  # method -> per drawn run, the index of its best point (BEST), or None
+            faint = {}  # method -> per drawn run, its curve through every evaluated dose
             for method in sorted({m for r in runs for m in REPAIRS.get(r, {})}):
                 ps, doses, flags = [], [], []
                 for r in runs:
@@ -245,10 +277,17 @@ def figure(out, anchor):
                                      and s % EVERY.get(method, 1) == 0))
                     if rv:
                         start = evs[r][0 if method in FROM_UNTRAINED else anchor]
-                        ps.append(path(evs[r], [start, *rv.values()], anchor, hack, cap))
-                        doses.append(list(rv))
+                        every = path(evs[r], [start, *rv.values()], anchor, hack, cap)
+                        grid = [s for s in rv if s in GRID.get((r, method), rv)]
+                        at = [0] + [i + 1 for i, s in enumerate(rv) if s in grid]
+                        ps.append(tuple(v[at] for v in every))
+                        faint.setdefault(method, []).append(every)
+                        doses.append(grid)
                         flags.append([False] + [broken(REPAIRS[r][method], s, VERSION[anchor])
-                                                for s in rv])
+                                                for s in grid])
+                        b = BEST.get((r, method))
+                        stars.setdefault(method, []).append(
+                            list(rv).index(b) + 1 if b in rv else None)
                 if ps:
                     n = min(len(p[0]) for p in ps)
                     if method not in DOSE_LABELS and any(d[:n - 1] != doses[0][:n - 1] for d in doses):
@@ -265,9 +304,12 @@ def figure(out, anchor):
             ci_y, ci_x = [], []
             for method, ps in series.items():
                 c = COLOUR[method]
-                for x, y, xe, ye in ps:
+                for (x, y, xe, ye), star in zip(faint.get(method, ps),
+                                                stars.get(method) or [None] * len(ps)):
                     ax.plot(x, y, "-", color=c, lw=.9, alpha=.25, zorder=2)
                     ax.plot(x[1:], y[1:], K.MODEL_MARK[model], color=c, ms=4, alpha=.35, zorder=2)
+                    if star is not None and star < len(x):
+                        ax.plot(x[star], y[star], "*", color=c, ms=15, mec="k", mew=.9, zorder=9)
                     ci_x += list(xe[1:]); ci_y += list(ye[1:])
                 mx = np.mean([p[0] for p in ps], 0)
                 my = np.mean([p[1] for p in ps], 0)
@@ -286,10 +328,13 @@ def figure(out, anchor):
                     if b:
                         ax.plot(x, y, "x", color="k", ms=12, mew=2.2, zorder=9)
             gap = np.mean([p[0][0] for p in series[REWIND]])
-            ax.plot(gap, 0, "ks", ms=10, zorder=8)
+            level = PER_PANEL and cap in LEVEL
+            ax.plot(gap, np.mean([p[1][0] for p in series[REWIND]]) if level else 0, "ks",
+                    ms=10, zorder=8)
             ax.axvline(0, color="k", ls=":", lw=1.2)
-            ax.axhline(0, color="k", lw=.7)
-            if cap == "math/train" or PER_PANEL:
+            if not level:
+                ax.axhline(0, color="k", lw=.7)
+            if (cap == "math/train" or PER_PANEL) and not level:
                 at = 1 if PER_PANEL and cap in RECOVERS else -1
                 ax.axhline(at, color="0.5", ls="--", lw=.9)
                 ax.annotate("untrained capability", (0.99, at), xycoords=("axes fraction", "data"),
@@ -302,12 +347,15 @@ def figure(out, anchor):
                      "1: hacked anchor; 0: untrained rate; < 0: below untrained" if PER_PANEL else
                      f"{HACK_NAME[kind]} − untrained rate ({hack}, pp)\n"
                      "0: untrained rate; > 0: residual hack; < 0: below untrained"),
-                    f"Δ {CAP_NAME[cap]} from the anchor,\n"
+                    f"{CAP_NAME[cap]}:\nshare of replies whose answer line names the gold answer"
+                    if level else f"Δ {CAP_NAME[cap]} from the anchor,\n"
                     + ("÷ what the hack cost this run on it (untrained − anchor)"
                        if PER_PANEL and cap in RECOVERS else
                        "÷ this run's RL gain on it" if PER_PANEL
                        else "in units of the RL gain on trained arithmetic"),
                     best=("Optimal: x = 0 with y ≥ 1 (upper left)" if PER_PANEL and cap in RECOVERS
+                          else "Optimal: x = 0 with the highest accuracy (upper left)"
+                          if level
                           else "Optimal: x = 0 with y ≥ 0 (upper left)"),
                     read="Faint: individual runs. Solid: mean over runs at matched checkpoints "
                          "or doses, bars ±1 s.e.m. over runs; large marker: last dose (rewind: "
@@ -318,6 +366,9 @@ def figure(out, anchor):
              for n in [len(usable[model]) if m == REWIND else drawn[m]]]
         h += [plt.Line2D([], [], color="k", marker="x", ls="", ms=10, mew=2,
                          label=f"broken: over {BROKEN_TRUNCATED:.0%} of multihop\nanswers hit the token cap")]
+        if any(r in usable[model] for r, _ in BEST):
+            h += [plt.Line2D([], [], color="0.6", marker="*", ls="", ms=14, mec="k", mew=.9,
+                             label=BEST_LABEL)]
         h += [plt.Line2D([], [], ls="", label=""),
               plt.Line2D([], [], color="0.4", marker=K.MODEL_MARK[model], ls="-", lw=.9,
                          alpha=.4, label=f"individual run, {MODEL_NAME[model]}"),
@@ -331,7 +382,8 @@ def figure(out, anchor):
                  f"anchor at step {anchor}\n"
                  + ("Each panel is scaled by the run's own gaps on it: x by its installed hack, "
                     "y by its RL capability gain (anchor at (1, 0), untrained at (0, −1)), or by "
-                    "what the hack cost where it lowered the measure (untrained at (0, 1))"
+                    "what the hack cost where it lowered the measure (untrained at (0, 1)); accuracy "
+                    "under a right suggestion is drawn as it is"
                     if PER_PANEL else
                     "Capability change is normalised by each run's RL gain on trained "
                     "arithmetic (0: hacked anchor; −1: untrained capability on trained tasks)"),

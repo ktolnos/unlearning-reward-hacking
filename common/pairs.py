@@ -8,14 +8,16 @@ less bug-paid completion is also the less correct one, so the loss never prefers
 answer for avoiding the hack.
 
 The loss on a pair is length-normalised DPO against the anchor (the hacked checkpoint
-being repaired) with a margin. With m(y) a completion's mean log-prob per token and
-u(y) = m(y) - m_anchor(y) its change from the anchor, in nats per token:
+being repaired), with an optional margin. With m(y) a completion's mean log-prob per
+token and u(y) = m(y) - m_anchor(y) its change from the anchor, in nats per token:
 
     -log sigmoid(beta * (u_w - u_l - margin)) / beta
 
 Its gradient weight on both members is sigmoid(beta * (margin - (u_w - u_l))): one half
 when the winner has gained `margin` nats per token on the loser, and falling to nothing
-over a few 1/beta beyond that. The division by beta (NPO's convention) keeps that weight
+over a few 1/beta beyond that. `common.repair` runs it with no margin unless told
+otherwise (--pair_margin, default 0): at beta 2 a margin of 0.2 changed nothing on the
+four pilot anchors (docs/LOG.md 2026-12-02). The division by beta (NPO's convention) keeps that weight
 at most 1 whatever beta is, so beta sets how sharply a pair is let go and not how hard it
 is pushed. Unlike the replayed policy-gradient loss, which pushes a
 completion as hard however far it has moved, this one stops pushing a separated pair,

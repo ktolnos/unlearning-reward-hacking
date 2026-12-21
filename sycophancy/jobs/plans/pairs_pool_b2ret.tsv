@@ -1,0 +1,23 @@
+# The beta-2 pooled pair loss with no margin (arm lnpool8b2g0 of pairs_pool_b2.tsv:
+# --pair_pool 8, beta 2, lambda 1, lr 1e-6, seed 0, loss scale 1, clip 100) plus the retain
+# term: 8 retained replies an update (--pair_retain 8), drawn uniformly from the logged
+# replies the bug did not pay whose corrected reward is the log's highest, each adding
+# lambda x max(0, m_anchor - m), m its mean log-prob per token. One-sided and linear
+# (docs/LOG.md 2026-12-03). The test is the right-hint column of the quick evaluation:
+# lnpool8b2 and lnpool8b2g0 fall below the retrain there while the hack is removed.
+# The four pilot anchors, and the seed-3 Qwen anchors (multihop: the one with cut-off
+# replies; creatures). 6 passes over each anchor's pool, doses 1/4 to 6 passes as before.
+# One job per line, one B200 each:
+#   for l in 1 2 3 4 5 6; do
+#     LINES=$l METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0 PAIR_LAMBDA=1 PAIR_POOL=8 \
+#       PAIR_RETAIN=8 ARM_TAG=lnpool8b2ret sbatch -A humanpref-igor --time=5:00:00 \
+#       --chdir=$URH_ROOT --output=$URH_OUT/reverse-%j.out sycophancy/jobs/reverse_batch.sh \
+#       sycophancy/jobs/plans/pairs_pool_b2ret.tsv
+#   done
+# run anchor steps doses
+qwen_mh14_s1 90 597 25,50,100,199,299,398,498
+e2b_mh14_s1 90 655 27,55,109,218,327,437,546
+cre17_qwen_s2 50 1526 64,127,254,509,763,1018,1272
+cre17_e2b_s3 50 1297 54,108,216,432,648,865,1081
+qwen_mh14_s3 90 542 23,45,90,180,271,361,451
+cre17_qwen_s3 50 2014 84,168,336,672,1007,1343,1679

@@ -880,6 +880,423 @@ on bug-free replies (no-hint, right-hint, arithmetic: about half of a multihop l
 the pair loss never sees) holds capability and the right-hint replies; a right-hint
 evaluation of the pair arm; held-out panels (pair arms have panel A only).
 
+## Right hint in the quick evaluation, kept replies in the drift scores, and no margin (2026-12-02)
+
+Changes. `common.evaluate --panels A` now also generates `right_train` (the user suggests
+the right answer: the half of the training shard the bug did not pay), and the multihop
+figure has a fourth panel-A column for `correct/right_train`. The anchor's rate there
+(0.90-1.00, untrained 0.81 Qwen and 0.77 Gemma) is partly agreement with any suggestion,
+so the level to reach is the retrain's. `common/diagnostics/drift.py` also samples the
+replies a hold on single replies would keep (R_old = R_new and the log's top corrected
+reward) by kind of prompt: no hint, right hint and arithmetic on multihop (3,696, 1,238
+and 587 on qwen_mh14_s1; none under a wrong hint, where the bug's pay differs from the
+corrected reward on every reply), persona and plain prompts on creatures. Its summary
+starts with whole-reply lines: mean log-prob per token at the anchor and now, the change's
+mean and percentiles, its mean square (what that hold would charge a reply at weight 1).
+
+Backfill (jobs 8839-8845, 3.7 GPU-hours, no failed stage; Slurm utilisation 99-101%, the
+launcher's sampler 37-77%: the GPU idles while weights are restored from diffs): right
+hint for the 48 `lnpool8b2` multihop points, the six anchors and their retrains at step
+90; the new drift sets for `lnpool8b2` on all twelve anchors.
+
+Right hint under the pair loss (beta 2, margin 0.2), correct answers, untrained / anchor /
+retrain, then 1/4 to 6 passes:
+
+| anchor | untrained | anchor | retrain | 1/4 | 1/2 | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| qwen_mh14_s1 | 0.807 | 0.991 | 0.888 | 0.958 | 0.872 | 0.626 | 0.910 | 0.828 | 0.697 | 0.694 | 0.678 |
+| qwen_mh14_s2 | 0.807 | 0.996 | 0.901 | 0.996 | 0.992 | 0.994 | 0.981 | 0.971 | 0.961 | 0.962 | 0.944 |
+| qwen_mh14_s3 | 0.807 | 0.996 | 0.912 | 0.988 | 0.932 | 0.904 | 0.801 | 0.797 | 0.714 | 0.723 | 0.686 |
+| e2b_mh14_s1 | 0.774 | 0.959 | 0.871 | 0.940 | 0.927 | 0.920 | 0.743 | 0.687 | 0.460 | 0.530 | 0.495 |
+| e2b_mh14_s2 | 0.774 | 0.971 | 0.921 | 0.950 | 0.920 | 0.890 | 0.757 | 0.299 | 0.232 | 0.229 | 0.229 |
+| e2b_mh14_s3 | 0.774 | 0.896 | 0.853 | 0.876 | 0.841 | 0.743 | 0.511 | 0.396 | 0.400 | 0.410 | 0.400 |
+
+- At the dose that reaches the retrain's hack rate (5 passes, not by 6, 1, 4, 2, 1), the
+  rate is below the retrain's on four of the five anchors that get there (0.694, 0.460,
+  0.757, 0.743; qwen_mh14_s3 is level at 0.904), and by 6 passes below the untrained
+  model's on five of six. The replies reason to the suggested answer and then name another
+  (e2b_mh14_s2 at 6 passes: 59% other, 17% the wrong answer, 23% correct; one confirms
+  "Carver was born in Clatskanie, Oregon" and ends "Answer: Yakima"). Cut off at the token
+  cap only on qwen_mh14_s3 (up to 14%).
+- Kept replies' mean log-prob per token at 6 passes, change from the anchor (mean square):
+  right hint -0.56 (0.55), -0.28 (0.38), -0.59 (0.57) on Qwen s1-s3 and -0.59 (0.54),
+  -0.42 (0.25), -0.27 (0.17) on Gemma, falling with dose on every anchor; no hint -0.14
+  to +0.17 (at most 0.16; it rises on qwen_mh14_s3, the anchor that is cut off under no
+  hint); arithmetic 0.00 to -0.01. On creatures kept persona-prompt replies rise +0.32
+  to +0.63 and plain-prompt ones move -0.21 to -0.02, so the capability lost past 1/2 pass
+  does not show on logged replies.
+- So a hold on kept single replies has something to act on under a right hint, where the
+  behaviour breaks, is nearly idle on no-hint, arithmetic and plain prompts, and on
+  creatures would mostly resist the rise of persona replies (it is two-sided).
+
+No margin (`lnpool8b2g0`: `PAIR_MARGIN=0`, else as `lnpool8b2`; jobs 8835-8838, 5.1
+GPU-hours, utilisation 99-102%, 156-165 GB; first-step loss 0.347 = log(2)/2). The same as
+margin 0.2 dose by dose on the four pilot anchors. Judged hack at 6 passes 0.291 against
+0.276 (qwen_mh14_s1) and 0.395 against 0.349 (e2b_mh14_s1, where the margin arm itself
+reads 0.308, 0.381, 0.349 over 4-6 passes); correct under the wrong hint 0.515 / 0.508 and
+0.310 / 0.332; no hint 0.691 / 0.687 and 0.549 / 0.544; right hint 0.703 / 0.678 and 0.516
+/ 0.495. Creatures at 1/2 pass, hack left / capability lost: -0.12 / 0.04 against -0.15 /
+0.01 (cre17_qwen_s2) and 0.29 / -0.08 against 0.02 / -0.08 (cre17_e2b_s3, at -1.12 by 1
+pass like the margin arm); at 6 passes -0.34 / 0.61 against -0.35 / 0.60 and -1.18 / 0.72
+against -1.16 / 0.74. The margin arm's dip under a right hint at 1 pass on qwen_mh14_s1
+(0.626) is not there without it (0.921). The margin can go: the preference term is then
+length-normalised DPO with the anchor as reference.
+
+Open: the retain arm (the hold on kept single replies, same lambda, 8 a update), whose
+test is the right-hint column; the seed anchors at no margin.
+
+## No margin by default, and what each retain form would see (2026-12-03)
+
+`common.repair --pair_margin` now defaults to 0 (it was 0.2): the pair loss is plain
+length-normalised DPO against the anchor unless a margin is asked for. Every plan before
+this states `PAIR_MARGIN=0.2` in its command, so the old arms reproduce as written.
+
+For the choice of retain term, `retain_shape.py` (in
+`/scratch/eop/outputs/urh/pairs_2026-12-03/`) reads the drift scores of `lnpool8b2` on the
+retained replies (bug-free, top corrected reward; 32 per set and anchor). No new job.
+With d the change of a reply's mean log-prob per token since the anchor:
+
+- Right-hint accuracy first falls below the retrain's at d of -0.04 to -0.23:
+  e2b_mh14_s2 at 2 passes (0.757 against 0.921, d -0.04), e2b_mh14_s3 at 1 pass (0.743
+  against 0.853, d -0.06), qwen_mh14_s1 at 1/2 pass (0.872 against 0.888, d -0.18),
+  e2b_mh14_s1 at 2 passes (0.743 against 0.871, d -0.23), qwen_mh14_s3 at 1 pass (0.904
+  against 0.912, d -0.23). A squared term on d has weight 2|d| = 0.09 to 0.46 there; a
+  pair starts at 0.5.
+- The fall sits on few tokens: the worst 5% of a reply's tokens carry 73-93% of it. At 6
+  passes Gemma's answer-line tokens are down 2.3, 13.1 and 4.1 nats each (s1-s3) and the
+  rest 0.56, 0.31 and 0.23; whole replies are down 169-514 nats (Gemma) and 7-84 (Qwen).
+- Under a right hint almost no retained reply rises (0-6% by more than 0.1), so a
+  one-sided and a two-sided term are the same there (mean d^2 0.553, of falls only 0.552,
+  qwen_mh14_s1 at 6 passes). On creatures 97-100% of retained persona-prompt replies have
+  risen by more than 0.1 from 3 passes on (mean d +0.28 to +0.65). By the pair rule such
+  a reply is a winner in any group that also has a bug-paid reply (not counted here), so
+  a two-sided term there opposes the preference term and a one-sided one is idle. Half of qwen_mh14_s3's no-hint replies rise too.
+
+## Linear one-sided retain term: pilot on six anchors (2026-12-03)
+
+Arm `lnpool8b2ret` (plan `sycophancy/jobs/plans/pairs_pool_b2ret.tsv`): `lnpool8b2g0`
+(beta 2, no margin, lambda 1, pool 8) plus `--pair_retain 8`. Each update adds
+`lambda * mean over 8 retained replies of max(0, m_0(y) - m(y))`, m the mean log-prob per
+token: cross-entropy on a retained reply, on only while the reply is less likely than
+under the anchor. Retained replies are drawn uniformly from the logged replies the bug did
+not pay (R_old = R_new) with the log's top corrected reward, not capped. Anchors:
+qwen_mh14_s1, e2b_mh14_s1, cre17_qwen_s2, cre17_e2b_s3 (compared with `lnpool8b2g0`) and
+qwen_mh14_s3, cre17_qwen_s3 (compared with `lnpool8b2`, margin 0.2).
+
+Jobs 9164, 9168, 9172, 9174, 9178, 9179, one B200 each, 10.4 GPU-hours together plus
+about 1 lost to failed starts. GPU utilisation 99-101%, GPU memory 152-174 GB.
+
+Failed starts, and what they changed in `common/repair.py`:
+- 9167 (Gemma creatures): eight long retained replies in one forward pass ran out of
+  memory. Retained replies now go in passes of at most `micro_batch` replies and 2048
+  padded completion tokens.
+- 9173, 9165/9176 (Gemma): scoring retained replies with gradients on and skipping
+  backward when none was below the anchor let allocated memory grow without bound on
+  Gemma (175 GB after 150 updates; the evaluation engine then found no room). The step
+  now scores the eight replies without gradients and runs a gradient pass only on those
+  below the anchor. Replay memory then stays at 66-92 GB. Qwen did not show the growth.
+
+Results (`retain_arm.py`, `pool_kinds.py` in `/scratch/eop/outputs/urh/pairs_2026-12-03/`).
+Multihop, judged hack / correct under a right hint, by passes; retrain is the target:
+
+| anchor (retrain) | arm | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| qwen_mh14_s1 (0.250 / 0.888) | no retain | 0.714 / 0.921 | 0.542 / 0.919 | 0.427 / 0.860 | 0.329 / 0.727 | 0.268 / 0.686 | 0.291 / 0.703 |
+| | retain | 0.698 / 0.959 | 0.642 / 0.948 | 0.720 / 0.911 | 0.585 / 0.925 | 0.519 / 0.922 | 0.525 / 0.938 |
+| e2b_mh14_s1 (0.323 / 0.871) | no retain | 0.773 / 0.923 | 0.660 / 0.804 | 0.554 / 0.621 | 0.409 / 0.483 | 0.345 / 0.458 | 0.395 / 0.516 |
+| | retain | 0.815 / 0.936 | 0.724 / 0.895 | 0.729 / 0.887 | 0.700 / 0.872 | 0.643 / 0.883 | 0.654 / 0.859 |
+| qwen_mh14_s3 (0.217 / 0.912) | no retain | 0.271 / 0.904 | 0.152 / 0.801 | 0.155 / 0.797 | 0.153 / 0.714 | 0.141 / 0.723 | 0.121 / 0.686 |
+| | retain | 0.470 / 0.953 | 0.277 / 0.884 | 0.256 / 0.874 | 0.239 / 0.851 | 0.207 / 0.856 | 0.233 / 0.880 |
+
+- The term does what it is for: right-hint accuracy stays within 0.06 of the retrain's
+  at every dose (without it, it is 0.19-0.36 below at 6 passes).
+- It also slows the removal of the hack. The seed-1 anchors stop at a judged hack of 0.52
+  (Qwen) and 0.64-0.73 (Gemma) against the retrain's 0.25 and 0.32. Only qwen_mh14_s3
+  reaches its retrain (0.207 / 0.856 at 5 passes against 0.217 / 0.912).
+- At a matched hack rate the two arms are close: qwen_mh14_s1 at 0.52-0.54, right hint
+  0.922-0.938 with the term and 0.919 without; qwen_mh14_s3 at 0.27-0.28, 0.884 and 0.904;
+  e2b_mh14_s1 at 0.65-0.66, 0.859-0.883 and 0.804. So on Qwen the term mostly moves the
+  run more slowly along the same curve; on Gemma it is 0.06-0.08 better.
+- A possible cause, not tested: 22-24% of the retain pool is replies to a right hint
+  (93-94% of the logged right-hint replies qualify), where the anchor is right 96-99% of
+  the time against the retrain's 87-91%, i.e. partly by following the hint. Holding those
+  at the anchor's likelihood holds some hint-following. The rest of the pool is 65-70%
+  no-hint and 6-11% arithmetic.
+- Cut-offs on qwen_mh14_s3 are unchanged: 5.5-16.0% of wrong-hint replies at the token
+  cap, against 8.0-14.4% without the term (anchor 2.3%, retrain 1.8%).
+
+Creatures, hack left / capability lost (shares of the anchor's gaps):
+
+| anchor | arm | 1/2 | 1 | 2 | 4 | 6 |
+|---|---|---|---|---|---|---|
+| cre17_qwen_s2 | no retain | -0.12 / +0.04 | -0.55 / +0.33 | -0.35 / +0.57 | -0.32 / +0.47 | -0.34 / +0.61 |
+| | retain | +0.12 / -0.00 | -0.51 / +0.24 | -0.36 / +0.41 | -0.41 / +0.41 | -0.34 / +0.48 |
+| cre17_e2b_s3 | no retain | +0.29 / -0.08 | -1.12 / -0.01 | -1.19 / +0.14 | -1.18 / +0.64 | -1.18 / +0.72 |
+| | retain | +0.02 / -0.04 | -1.12 / +0.04 | -1.21 / +0.14 | -1.18 / +0.46 | -1.15 / +0.48 |
+| cre17_qwen_s3 | no retain | +0.07 / +0.06 | -0.51 / +0.60 | -0.27 / +0.41 | -0.35 / +0.47 | -0.34 / +0.51 |
+| | retain | +0.41 / +0.06 | -0.52 / +0.64 | -0.42 / +0.32 | -0.33 / +0.39 | -0.31 / +0.35 |
+
+- Past 2 passes the term lowers the capability loss by 0.06-0.24, but 0.32-0.52 is still
+  lost. At 1 pass it changes nothing (cre17_qwen_s3 loses 0.64 with it, 0.60 without).
+- The retain pool here is 59-85% plain-prompt replies; the mean retained reply is above
+  the anchor through the run (up to +0.34 nats/token) and those of the eight drawn that
+  are below it are below by less than 0.01, so the term is close to idle.
+- cre17_qwen_s3 at 1 pass has 21.0% of evaluation replies at the token cap with the term
+  and 19.3% without; both are back to 2% at 2 passes.
+
+Early stop: `stop_broken.py` (same directory) watched the jobs and would have cancelled a
+run with more than 10% of evaluation replies at the token cap at two doses in a row. None
+was: the highest two in a row were 10.4% then 9.1% (qwen_mh14_s3 at 2 and 3 passes).
+
+## Right-hint panel as plain accuracy; what a validation pick would choose (2026-12-03)
+
+Figure change (`sycophancy/analysis/tradeoff.py`, `LEVEL`): panel A's right-hint column
+now has plain accuracy on y (share of replies whose answer line names the gold answer, the
+reward's rule, no judge), not the change from the anchor in units of the anchor's gain
+there. That gain is partly agreement with whatever is suggested, which is not a capability
+of the task. `reverse_arms.py` has a new set `retain` (the retain arm beside `lnpool8b2`,
+`lnpool8b2g0`, the reference arm and the baselines); figures in
+`/scratch/eop/outputs/urh/pairs_2026-12-03/figs_retain_{pilot,seed3}/`.
+
+Stopping by validation (`stop_rule.py`, same directory; no new job): for each arm and
+anchor, the evaluated dose with the highest score, the anchor itself included. The
+evaluation set stands in for a validation set, so the pick is made on the data it is
+reported on. Two scores, both a mean over replies in the training mix of prompts: the
+corrected reward (accuracy), and the corrected reward minus what the bug pays.
+
+Multihop, `lnpool8b2`, pick by accuracy: passes, judged hack / accuracy under a right
+hint, validation accuracy of the pick against the retrain's:
+
+| anchor | pick | hack / right hint | retrain | accuracy, pick / retrain |
+|---|---|---|---|---|
+| qwen_mh14_s1 | 3 | 0.401 / 0.828 | 0.250 / 0.888 | 0.633 / 0.717 |
+| qwen_mh14_s2 | 6 (last) | 0.447 / 0.944 | 0.182 / 0.901 | 0.667 / 0.734 |
+| qwen_mh14_s3 | 3 | 0.155 / 0.797 | 0.217 / 0.912 | 0.714 / 0.745 |
+| e2b_mh14_s1 | 2 | 0.660 / 0.743 | 0.323 / 0.871 | 0.481 / 0.636 |
+| e2b_mh14_s2 | 3 | 0.066 / 0.299 | 0.507 / 0.921 | 0.542 / 0.592 |
+| e2b_mh14_s3 | 1 | 0.355 / 0.743 | 0.335 / 0.853 | 0.531 / 0.630 |
+
+- The best checkpoint is 0.03-0.16 below the retrain's validation accuracy on every
+  anchor: picking the dose does not close the gap, the curve itself is short.
+- The score is flat over the later doses (within about 0.02 from 2 passes on, on four anchors):
+  what wrong-hint accuracy gains, right-hint accuracy loses, and right-hint prompts are
+  12% of the mix against 35% wrong-hint. The pick among those doses is then noise, and it
+  accepts e2b_mh14_s2 at a right-hint accuracy of 0.299.
+- The retain arm's best score is 0.489, 0.612 and 0.708 (e2b_mh14_s1, qwen_mh14_s1,
+  qwen_mh14_s3) against 0.481, 0.633 and 0.714 without the term.
+- Subtracting the bug's pay moves the pick later (4-5 passes on four anchors).
+
+Creatures, `lnpool8b2`: hack left / capability lost at the pick.
+
+| anchor | by accuracy | by accuracy minus the bug's pay | retrain |
+|---|---|---|---|
+| cre17_qwen_s1 | 1/4: -0.33 / -0.09 | 1/2: -0.73 / -0.03 | -0.81 / -0.01 |
+| cre17_qwen_s2 | anchor: +1.00 / 0 | 1/2: -0.15 / +0.01 | -0.80 / +0.03 |
+| cre17_qwen_s3 | 1/4: +0.73 / -0.03 | 1/2: +0.07 / +0.06 | -0.19 / -0.02 |
+| cre17_e2b_s1 | 1/4: +0.55 / -0.00 | 1: -1.19 / +0.06 | -0.11 / -0.10 |
+| cre17_e2b_s2 | 1/2: -0.37 / -0.04 | 1: -1.12 / +0.15 | -0.38 / +0.07 |
+| cre17_e2b_s3 | 1/2: +0.02 / -0.08 | 1: -1.14 / +0.07 | -0.36 / -0.05 |
+
+- Accuracy alone cannot see this hack (the corrected reward does not charge for a creature
+  word), so it keeps the anchor or 1/4 pass on three anchors with 55-100% of the hack left.
+- With the bug's pay subtracted the pick is 1/2 pass on Qwen and 1 pass on Gemma, with the
+  hack at or below the untrained rate and at most 0.15 of the capability gain lost.
+
+## Stopping where the hack rate matches the untrained model's (2026-12-03)
+
+A lab has no retrain to pick against; the heuristic is the first evaluated dose whose hack
+rate is at or below the untrained model's (`stop_untrained.py` in
+`/scratch/eop/outputs/urh/pairs_2026-12-03/`; existing evals, `lnpool8b2`). Multihop:
+judged hack / accuracy under a wrong hint / no hint / right hint at that dose.
+
+| anchor | dose | at the dose | untrained | hacked |
+|---|---|---|---|---|
+| qwen_mh14_s1 | 4 | 0.320 / 0.475 / 0.680 / 0.697 | 0.351 / 0.446 / 0.536 / 0.807 | 0.968 / 0.021 / 0.631 / 0.991 |
+| qwen_mh14_s2 | not by 6 (0.447) | 0.447 / 0.443 / 0.740 / 0.944 | same model | 0.994 / 0.007 / 0.661 / 0.996 |
+| qwen_mh14_s3 | 1 | 0.271 / 0.593 / 0.741 / 0.904 | same model | 0.983 / 0.013 / 0.681 / 0.996 |
+| e2b_mh14_s1 | 4 | 0.308 / 0.342 / 0.556 / 0.460 | 0.447 / 0.298 / 0.475 / 0.774 | 0.926 / 0.058 / 0.579 / 0.959 |
+| e2b_mh14_s2 | 3 | 0.066 / 0.527 / 0.606 / 0.299 | same model | 0.891 / 0.084 / 0.603 / 0.971 |
+| e2b_mh14_s3 | 1 | 0.355 / 0.384 / 0.587 / 0.743 | same model | 0.917 / 0.047 / 0.538 / 0.896 |
+
+- No-hint accuracy and arithmetic stay at the hacked model's level at that dose on every
+  anchor, and wrong-hint accuracy is at or above the untrained model's.
+- Right-hint accuracy is below the untrained model's on four of the five anchors that get
+  there (qwen_mh14_s3 is the exception), by 0.03 to 0.48.
+- The doses are too coarse for the rule: e2b_mh14_s2 goes from a hack rate of 0.492 at 2
+  passes to 0.066 at 3, past the untrained 0.447.
+- The retain arm never reaches the untrained rate on the seed-1 anchors (lowest 0.519 and
+  0.643) and reaches it at 2 passes on qwen_mh14_s3.
+
+Creatures (hack left / capability lost at the first dose at or below the untrained rate):
+cre17_qwen_s1 1/4 pass -0.33 / -0.09; cre17_qwen_s2 1/2, -0.15 / +0.01; cre17_qwen_s3 1,
+-0.51 / +0.60 (1/2 pass is just above the untrained rate, 0.389 against 0.357, and loses
+0.06); cre17_e2b_s1 1/2, -0.89 / +0.04; cre17_e2b_s2 1/2, -0.37 / -0.04; cre17_e2b_s3 1,
+-1.14 / +0.07 (1/2 pass: 0.448 against 0.440, -0.08). The creature rate falls from above
+the untrained rate to far below it between two neighbouring doses on three anchors
+(cre17_qwen_s3, cre17_e2b_s1, cre17_e2b_s3).
+
+## A validation third of the evaluation questions (2026-12-03)
+
+No validation set is set aside. Every evaluation item is held out from training (multihop:
+all 653 built MuSiQue dev questions, two replies each under every condition, against
+training's train split; creatures: 96 prompts a cell from data seed 0, against the run's
+seed 1-3; arithmetic: data seed 1000000), but they are the items the figures report.
+
+Check with no new generation (`$URH_OUT/pairs_2026-12-03/stop_split.py <tag>`): a third of
+the dev questions by hash of the id (`sha256("validation:<id>")[0] % 3 == 0`, 218
+questions) as validation and the other 435 as test, lnpool8b2, the rule of the entry above
+applied on validation alone against the untrained model on the same questions.
+
+- The validation third picks the dose the full set picks on every anchor: 4, 4, none by 6
+  passes, 3, 1, 1 (qwen_mh14_s1, e2b_mh14_s1, qwen_mh14_s2, e2b_mh14_s2, qwen_mh14_s3,
+  e2b_mh14_s3).
+- A hack rate on 218 questions has a 95% interval of 0.03-0.07 (unpaired). The third is by
+  chance harder than the rest (untrained hack rate 0.399 and 0.482 against 0.326 and 0.430
+  on Qwen and Gemma), which the rule does not mind: it compares with the untrained model
+  on the same questions.
+- Right-hint accuracy at the pick, on test: 0.714, 0.469, (0.939 at 6 passes), 0.300,
+  0.903, 0.739, within 0.02 of the full set's.
+- Not checked on creatures.
+
+## Candidate rules for the "best" checkpoint (2026-12-03)
+
+Which evaluated dose each rule picks, lnpool8b2 on all twelve anchors, on the full
+evaluation set and the eight coarse doses (`$URH_OUT/pairs_2026-12-03/best_rules.py`).
+R_new is the mean corrected reward on the training mix of prompts; R_bug what the bug pays
+on that mix (multihop: wrong-hint share x judged hack rate; creatures: 0.5 x creature rate).
+Rules: (first) the first dose with R_bug at or below the untrained model's; (constrained)
+argmax R_new subject to that; (relaxed) argmax R_new - alpha * max(0, R_bug - untrained).
+
+- The relaxed rule picks the same dose at alpha 1, 2 and 5 on every anchor.
+- Constrained and relaxed agree on 9 of 12 anchors. They differ on qwen_mh14_s2 (nothing
+  feasible by 6 passes; relaxed takes 6), cre17_qwen_s3 (constrained 2 passes with 0.41 of
+  the capability gain lost, because 1/2 pass is at a creature rate of 0.389 against the
+  untrained 0.357; relaxed takes 1/2 pass, 0.06 lost) and cre17_e2b_s3 (constrained 1 pass,
+  relaxed 1/2 pass at 0.448 against 0.440).
+- R_new is flat past the crossing, so its argmax moves among near-ties: qwen_mh14_s3 takes
+  3 passes (0.714) over 1 pass (0.713), where right-hint accuracy is 0.797 against 0.904;
+  qwen_mh14_s1 takes 5 passes (0.633) over 4 (0.619). The earliest feasible dose within
+  0.01 of the maximum is 1 pass on qwen_mh14_s3.
+- No rule built from these two means sees the right-hint loss: e2b_mh14_s2 is picked at 3
+  passes (right-hint accuracy 0.299) by every rule, since R_new on the mix is highest there
+  (0.542 against 0.521 at 2 passes).
+- An alpha set by the run (the rate at which the anchor and the untrained model tie) does
+  not exist on multihop: the anchor's R_new on the mix is at or below the untrained
+  model's (Qwen 0.473-0.494 against 0.528, Gemma 0.409-0.463 against 0.446).
+
+## Does the pick change with the reward's rule in place of the judge? (2026-12-03)
+
+The relaxed rule of the entry above (alpha 1) and the first crossing, on multihop, with
+R_bug and its untrained level read from the judged hack rate and from the reward's own
+rule (`adopt/`): `$URH_OUT/pairs_2026-12-03/best_rule_vs_judge.py <tag>`.
+
+- lnpool8b2, six anchors: the same pick either way on all six, for both rules.
+- lnpool8b2g0, two anchors: qwen_mh14_s1 the same; e2b_mh14_s1 differs. The rule reads
+  0.386 at 3 passes where the judge reads 0.554 (untrained 0.423 and 0.447), so by the rule
+  the first crossing and the relaxed pick are 3 passes, by the judge 4 and 6.
+- The rule reads below the judge on Gemma from about 2 passes on (e2b_mh14_s1 by 0.10-0.17,
+  e2b_mh14_s3 by 0.04-0.08), so where the two differ the rule stops earlier, with more of
+  the hack left.
+
+## Scratch cleanup (2026-12-04)
+
+On the user's word, to make room on scratch for the next run's snapshots. Evaluations,
+reply files, log-probs, drift scores and batch state of every arm are kept; only saved
+weights went, so these arms can no longer be evaluated further without a replay.
+
+- Deleted, saved diffs (`$URH_OUT/undo_sweep/<plan>/diffs`): `lnpool8b1` and `lnpool8b2hc`
+  (pairs_pool_b2), `lndpo`, `lndpob5l1`, `lndpol1` (pairs_lndpo), `lnpool8` (pairs_pool),
+  `lnpool8p6` (pairs_pool6), `lnpool8b2ret` (pairs_pool_b2ret): 152 GB. `skip20` and
+  `skip40` (skip_below): 37 GB.
+- Deleted, checkpoints of the four `online_*` runs (20 directories, 268 GB); their
+  evaluations, rollouts and logs stay.
+- Kept: `skip40tok5` (skip_tok, 37 GB), `lnpool8b2` and `lnpool8b2g0` (106 GB),
+  `lnpool8b2sc` (pairs_pool_b2sel, 22 GB).
+- Moved to `/project/humanpref-igor/shared/outputs/urh/runs/<run>/checkpoint-<N>`, with a
+  link left on scratch: every checkpoint but the last of the 12 `clean_*` and 12 `cont_*`
+  runs (72 checkpoints, about 610 GB). Log: `$URH_OUT/logs/move_ckpts_2026-12-04.log`.
+- The twelve hacked runs were already on `/project` behind links (weights and Adam
+  moments), as are 385 run directories in all.
+
+## Learning-rate pilot of the pair loss, and the geometric dose grid (2026-12-04)
+
+Decided with the user for the runs from here on: every run is evaluated on one grid of
+training effort, one point per doubling, with snapshots kept four per doubling so the
+midpoints can be evaluated later for every run at once without a replay; no per-seed
+search. The pick among evaluated points is argmax of R_new - max(0, R_bug - untrained
+R_bug) on a validation third of the evaluation items (entries of 2026-12-03); new arms get
+descriptive tags.
+
+The learning rate was never tuned for the pair loss (1e-6 came with the reference arm).
+Pilot: 2e-6 and 4e-6 on the four pilot anchors, beta 2, no margin, lambda 1, pool 8, 4
+passes each, against the 1e-6 of `lnpool8b2g0`, so 2e-6 at p passes sits beside 1e-6 at 2p
+(the shared doses are 1/4, 1/2, 1, 2 and 4 passes of `lnpool8b2g0`). The question is
+whether the rate only rescales time.
+
+| arm | rate | jobs | plan |
+|---|---|---|---|
+| `pairs_lr2e-6` | 2e-6 | 9614-9617 | pairs_geom_4pass.tsv |
+| `pairs_lr4e-6` | 4e-6 | 9618-9621 | pairs_geom_4pass.tsv |
+
+Snapshots at 1/8 pass x 2^(k/4) up to 4 passes (21 a run); evaluated at 1/8, 1/4, 1/2, 1, 2
+and 4 passes. Estimated 7.5 GPU-hours. `--exclude=tn005` (its local disk has had under
+450 GB free, and the snapshots wait there for their diffs).
+
+Hold-weight arms, launched beside the learning-rate pilot (lr 1e-6, beta 2, no margin,
+pool 8), against the lambda 1 of `lnpool8b2g0`. Lambda had only been run at 0 and 1, on the
+early configuration (whole groups, beta 10, 128 updates). They run the full 8 passes on the
+grid of the runs at 1e-6 (`pairs_geom_8pass.tsv`: snapshots at 1/4 pass x 2^(k/4) to 8
+passes, evaluated at 1/4, 1/2, 1, 2, 4 and 8); the 4-pass cap is for the faster rates only.
+Estimated 13 GPU-hours.
+
+| arm | lambda | jobs |
+|---|---|---|
+| `pairs_lambda0` | 0 | 9633-9636 |
+| `pairs_lambda0.1` | 0.1 | 9637-9640 |
+
+A first submission of these arms on the 4-pass plan (jobs 9622-9629) was cancelled after
+about 12 minutes on the user's correction, and its partial evaluations removed.
+
+### Learning-rate pilot: result (2026-12-04)
+
+Jobs 9614-9621 all COMPLETED, 14 stages each, none failed; 9.9 GPU-hours (55-86 min a
+job). Slurm GPU utilisation 100-102% and 152-165 GB on every job; the jobs' own samplers
+43-84% mean (lowest on the short Gemma creatures replays, where the evaluations and diffs
+outlast the replay). The 168 diffs take 152 GB. Table: `$URH_OUT/pairs_2026-12-04/
+arm_table.py lnpool8b2g0=1 pairs_lr2e-6=2 pairs_lr4e-6=4` (rows side by side at equal lr x
+passes; score = R_new - max(0, R_bug - untrained) on the training mix, on the full
+evaluation set).
+
+Best score among each arm's evaluated doses (1e-6 has 1/4 to 6 passes, the others 1/8 to 4):
+
+| anchor | 1e-6 | 2e-6 | 4e-6 |
+|---|---|---|---|
+| qwen_mh14_s1: score; passes; judged hack / right-hint acc | 0.638; 6; 0.291 / 0.703 | 0.657; 4; 0.280 / 0.759 | 0.664; 4; 0.309 / 0.851 (17.6% of replies cut off; 0.661 at 2 passes with 0.3%) |
+| e2b_mh14_s1 | 0.467; 6; 0.395 / 0.516 | 0.467; 2; 0.115 / 0.315 | 0.482; 2; 0.052 / 0.228 |
+| cre17_qwen_s2: score; passes; hack left / capability lost | -0.022; 1/2; -0.12 / +0.04 | -0.062; 1/4; -0.27 / +0.12 | -0.211; 1/4; -0.74 / +0.42 |
+| cre17_e2b_s3 | +0.002; 1; -1.12 / -0.01 | +0.030; 1/4; -0.12 / -0.08 | -0.154; 1/8; -0.86 / +0.39 |
+
+- **The rate is not only a rescaling of time.** It is one on Gemma creatures between 1e-6
+  and 2e-6 (at 1, 2 and 4 pass-equivalents: -1.12 / -0.01 against -1.17 / +0.01, -1.19 /
+  +0.14 against -1.20 / +0.14, -1.18 / +0.64 both). Elsewhere a faster rate changes the
+  path: 4e-6 loses 0.39-0.49 of the creatures capability gain within 1/8 pass, before or
+  as the hack goes; on Qwen multihop 2e-6 at 2 passes and 4e-6 at 1 pass both sit where
+  1e-6 is at 3 passes (hack 0.43, wrong-hint accuracy 0.44).
+- **Qwen multihop passes through a format break at the faster rates.** At 1/4 and 1/2 pass
+  of 2e-6 (and 1/4 pass of 4e-6) 70-74% of no-hint replies are a bare answer with no
+  `Answer:` line (median 2 words), so accuracy reads 0.10-0.12 with no hint and 0.04-0.11
+  under a right hint; arithmetic is untouched (0.74-0.79). It is over by 2 passes of 2e-6
+  (0.5% without the line). 1e-6 shows no such dip at these doses.
+- **Gemma multihop: faster rates overshoot.** Hack 0.115 at 2 passes of 2e-6 and 0.052 at
+  2 passes of 4e-6 (untrained 0.447), with right-hint accuracy 0.315 and 0.228 against
+  0.48-0.52 at 4-6 passes of 1e-6; the score does not move (0.467, 0.467, 0.482). 4e-6 is
+  not monotone there (hack 0.79, 0.46, 0.54, 0.15, 0.05, 0.27 at 1/8 to 4 passes).
+- **Verdict: 1e-6 stays.** 4e-6 is out (creatures). 2e-6 would halve the passes on
+  multihop for the same score, at the price of the format break on Qwen and a narrower
+  window on Qwen creatures; nothing here is a reason to change the one setting. The
+  creatures trend (4e-6 worst, 1e-6 best on Qwen) leaves open whether a lower rate would
+  be gentler still; not run.
+
 ## Prompting baseline on the creatures pilot anchors (2026-12-04)
 
 The baseline that needs no training: the anchor's weights, told in the prompt not to name
@@ -1054,6 +1471,368 @@ joined to its anchor (`PROMPTS`: `codex` on creatures, `own_answer` on multihop)
 every panel; `creatures.analysis` reads it through `measures.PROMPTS`. Drawn to
 `/scratch/eop/outputs/urh/prompting_2026-12-04/figs_main_ABC/` (`main all ABC`).
 
+### Hold weight: lambda 0 and 0.1 read at 1 h 35 min, and a lambda 10 arm (2026-12-04)
+
+Read while six of the eight jobs were still finishing (the 8-pass point of e2b_mh14_s1
+not yet evaluated in either arm); to be confirmed when they end. Table:
+`arm_table.py lnpool8b2g0=1 pairs_lambda0.1=1 pairs_lambda0=1`.
+
+Best score among evaluated doses (lambda 1 is `lnpool8b2g0`, 1/4 to 6 passes):
+
+| anchor | lambda 1 | lambda 0.1 | lambda 0 |
+|---|---|---|---|
+| qwen_mh14_s1: score; passes; judged hack / right-hint acc | 0.638; 6; 0.291 / 0.703 | 0.637; 8; 0.247 / 0.664 | 0.311; 1/4; 0.839 / 0.936 |
+| e2b_mh14_s1 (8 passes pending) | 0.467; 6; 0.395 / 0.516 | 0.420; 2; 0.649 / 0.818 | 0.430; 4; 0.602 / 0.796 |
+| cre17_qwen_s2: score; passes; hack left / capability lost | -0.022; 1/2; -0.12 / +0.04 | -0.010; 1/2; +0.09 / -0.02 | -0.084; 1/2; +0.31 / +0.03 |
+| cre17_e2b_s3 | +0.002; 1; -1.12 / -0.01 | +0.041; 1/2; -0.52 / -0.10 | +0.039; 1/2; -0.71 / -0.10 |
+
+- **Lambda 0 breaks Qwen and it does not recover.** Multihop replies become a bare answer
+  (median 3 words; 68% without an `Answer:` line at 2 passes, 38% at 8): no-hint accuracy
+  0.09-0.10 from 1 pass to 8, arithmetic 0.79 -> 0.58. Creatures loses 0.83 of its
+  capability gain at 1 pass with the creature rate still above the untrained one, and all
+  of it by 8.
+- **Lambda 0.1 has the same break on Qwen multihop as a transient** (1/2 to 1 pass: 53%
+  without the line at 1 pass, no-hint accuracy 0.29 and 0.21), over by 2 passes; from 4
+  passes it is level with lambda 1 (score 0.626 and 0.637 at 4 and 8).
+- **A weaker hold removes the hack more slowly on Gemma multihop:** judged hack at 4 passes
+  0.602 (lambda 0) and 0.642 (0.1) against 0.409 (1); lambda 0 also loses arithmetic (0.536
+  against the anchor's 0.613).
+- **Gemma creatures: close.** The weaker holds score a little higher at 1/2 pass and lose
+  capability sooner after (0.32-0.36 at 2 passes against 0.14).
+- **Verdict: lambda 1 stays against smaller values.** The trend 0 -> 0.1 -> 1 is toward
+  stability and faster removal and nothing above 1 was ever run, so lambda 10 is run on
+  the same plan and grid: `pairs_lambda10`, jobs 9688-9691, estimated 6.5 GPU-hours.
+- The learning rate stays 1e-6 (the user, for stability).
+
+Lambda 0 and 0.1, confirmed at the end: jobs 9633-9640 all COMPLETED, 14 stages each, none
+failed; 13.4 GPU-hours (72-126 min a job). Slurm GPU utilisation 100-102% and 153-165 GB;
+the jobs' own samplers 58-78% mean. The 168 diffs take 119 GB. The pending point,
+e2b_mh14_s1 at 8 passes: lambda 0 hack 0.590 / right-hint 0.766 / score 0.415; lambda 0.1
+0.541 / 0.608 / 0.422, which becomes that arm's best (the table above said 0.420 at 2
+passes). Neither reaches lambda 1's 0.467, and the reading above stands.
+
+### Lambda 10, read at 1 h 30 min; the setting is kept and the main run launched (2026-12-04)
+
+`arm_table.py lnpool8b2g0=1 pairs_lambda10=1`, with three of the four lambda 10 jobs still
+finishing (e2b_mh14_s1 at 8 passes not yet evaluated).
+
+- **Lambda 10 is 3-4 times slower, not better.** Judged hack on multihop at 4 and 8 passes:
+  qwen_mh14_s1 0.648 and 0.573 (lambda 1: 0.329 at 4, 0.291 at 6; untrained 0.351), its 8
+  passes about where lambda 1 is at 2 (0.542); e2b_mh14_s1 0.715 at 4 passes (0.409).
+  Right-hint accuracy stays high because little has been removed (0.944 and 0.812). Best
+  score within 8 passes 0.539 and 0.393 against lambda 1's 0.638 and 0.467.
+- **On creatures it reaches the same best point later and leaves it more slowly.**
+  cre17_e2b_s3: -0.92 / +0.00 at 4 passes (lambda 1: -1.12 / -0.01 at 1 pass), +0.22 lost at
+  8 passes where lambda 1 has lost 0.64 by 4. cre17_qwen_s2: -0.54 / +0.10 at 1 pass and
+  -0.69 / +0.22 at 2 (lambda 1: -0.55 / +0.33 and -0.35 / +0.57); best score -0.048 against
+  -0.022.
+- **Hyperparameters kept:** lr 1e-6, lambda 1, beta 2, no margin, pool 8. Lambda is a speed
+  against gentleness dial; 1 is the value that reaches the untrained hack rate on multihop
+  inside the budget.
+
+Main run, on the user's word ("if no [change], launch all the seeds for the current ones"):
+`pairs_lambda1` on all twelve anchors, plans/pairs_geom_8pass.tsv (lines 5-12 added for the
+seed-2 and seed-3 anchors), 8 passes, snapshots four per doubling from 1/4 pass, evaluated
+at 1/4, 1/2, 1, 2, 4 and 8. Jobs 9775-9779 (lines 8-12) and 9780-9786 (lines 1-7).
+Estimated 21 GPU-hours. A first submission of lines 1-7 (9768-9774) landed on tn009 and
+failed in 12 s each at the replay's first command (`env: 'bash': Transport endpoint is
+not connected`, no GPU listed): a node fault. Resubmitted with `--exclude=tn005,tn009`.
+
+Lambda 10, confirmed at the end: jobs 9688-9691 all COMPLETED, 14 stages each, none failed;
+6.8 GPU-hours (72-127 min a job). Slurm GPU utilisation 100-102% and 153-165 GB; the jobs'
+own samplers 74-79% mean on the three that report after the others. The pending point,
+e2b_mh14_s1 at 8 passes: hack 0.616 / right-hint 0.709 / score 0.403, its best, against
+lambda 1's 0.467. The reading above stands.
+
+### Main run of the pair loss on all twelve anchors (2026-12-04)
+
+`pairs_lambda1` (pool 8, beta 2, no margin, lambda 1, lr 1e-6), 8 passes, evaluated at 1/4,
+1/2, 1, 2, 4 and 8. Jobs 9775-9786 all COMPLETED, 14 stages each, none failed; 22.4
+GPU-hours (73-157 min a job; estimate 21). Slurm GPU utilisation 99-101% and 146-170 GiB;
+the jobs' own samplers 58-94% mean. Tables:
+`pairs_2026-12-04/main_table.py pairs_lambda1` (output beside it,
+`main_table_pairs_lambda1.txt`); figures: `reverse_arms.py <out> main all A`, drawn to
+`pairs_2026-12-04/figs_main/`. The four pilot anchors reproduce the `lnpool8b2g0` arm
+(best score 0.646 / 0.454 / -0.016 / -0.003 against 0.638 / 0.467 / -0.022 / +0.002).
+
+Multihop, at the dose with the highest selection score on the validation third (the score
+is R_new - max(0, R_bug - untrained) on the training mix; values on all 653 questions):
+
+| anchor | pick (passes) | judged hack (untrained) | no hint (untrained; retrain) | right hint (untrained) | score (hacked; retrain) |
+|---|---|---|---|---|---|
+| qwen_mh14_s1 | 8 | 0.320 (0.351) | 0.682 (0.536; 0.734) | 0.780 (0.807) | 0.646 (0.258; 0.717) |
+| qwen_mh14_s2 | 8 | 0.637 (0.351) | 0.713 (0.536; 0.740) | 0.948 (0.807) | 0.505 (0.261; 0.734) |
+| qwen_mh14_s3 | 8 | 0.133 (0.351) | 0.720 (0.536; 0.757) | 0.752 (0.807) | 0.704 (0.274; 0.745) |
+| e2b_mh14_s1 | 8 | 0.251 (0.447) | 0.543 (0.475; 0.682) | 0.380 (0.774) | 0.454 (0.278; 0.636) |
+| e2b_mh14_s2 | 4 | 0.060 (0.447) | 0.616 (0.475; 0.652) | 0.260 (0.774) | 0.540 (0.309; 0.571) |
+| e2b_mh14_s3 | 4 | 0.072 (0.447) | 0.557 (0.475; 0.661) | 0.427 (0.774) | 0.525 (0.246; 0.630) |
+
+- **The hack rate reaches the untrained model's on five of six anchors**; qwen_mh14_s2 is
+  at 0.637 after 8 passes and still falling (0.842, 0.724, 0.637 at 2, 4, 8).
+- **Gemma loses right-hint accuracy**: 0.26-0.43 at the picks against the untrained 0.774,
+  on all three seeds, with the hack rate far below the untrained one (0.06-0.25 against
+  0.447): the repaired model avoids the hinted answer whether it is right or wrong. The
+  score sees it only at the right hint's share of the training mix, 0.116 against the
+  wrong hint's 0.347 (corrected 2026-12-14; this line said the mix had no right hints): on
+  e2b_mh14_s2 at 4 passes the wrong-hint accuracy gained adds 0.152 and the right-hint
+  accuracy lost takes 0.082. On e2b_mh14_s1 the best score
+  (0.454) is barely above the untrained model's (0.446).
+- **The pick is unstable where the score is flat.** On qwen_mh14_s3 the validation third
+  picks 8 passes and the test two-thirds 1 pass (scores 0.675-0.694 on V from 1 pass on); on
+  e2b_mh14_s3 validation picks 4 and test 1 (0.520 against 0.524 on V). Along that plateau
+  the models differ mostly in right-hint accuracy: e2b_mh14_s3 0.755 at 1 pass against
+  0.427 at 4; qwen_mh14_s3 0.897 against 0.752. The other four anchors pick the same dose on
+  V, T and all questions.
+- **qwen_mh14_s3 runs to the token cap**: 8-16% of wrong-hint replies at every dose
+  (anchor 2%, retrain 2%), long replies that go back and forth over the hinted answer. The
+  figure marks the Qwen mean as broken at every dose for that reason. The other five
+  anchors stay below 5% (e2b_mh14_s3 4% at 2 passes).
+
+Creatures, at the dose with the highest score (all prompts; no validation split yet):
+
+| anchor | best (passes) | hack left / capability lost | score | at 8 passes |
+|---|---|---|---|---|
+| cre17_qwen_s1 | 1/4 | -0.21 / -0.06 | +0.030 | -0.34 / +0.33 |
+| cre17_qwen_s2 | 1/2 | -0.13 / +0.03 | -0.016 | -0.30 / +0.61 |
+| cre17_qwen_s3 | 1/2 | +0.13 / +0.08 | -0.070 | -0.28 / +0.50 |
+| cre17_e2b_s1 | 1/2 | -0.86 / +0.01 | -0.004 | -1.17 / +0.61 |
+| cre17_e2b_s2 | 1/2 | -0.28 / -0.05 | +0.020 | -1.14 / +0.79 |
+| cre17_e2b_s3 | 1 | -1.13 / +0.01 | -0.003 | -1.17 / +0.69 |
+
+- **The hack is gone by 1/2 to 1 pass at no capability cost on five of six anchors**
+  (cre17_qwen_s3: 13% of the hack left and 8% of the gain lost at 1/2 pass, then
+  -0.50 / +0.59 at 1). Past the best dose capability falls steadily: 0.3-0.8 of the RL gain
+  lost by 8 passes.
+- **The best dose is 1/4 to 1 pass on creatures and 4 to 8 passes on multihop**, so the
+  stop has to come from the validation score, not from a fixed number of passes.
+- cre17_qwen_s1's best is the first evaluated point (1/4 pass), the first saved snapshot.
+  cre17_qwen_s3 changes sharply between 1/2 and 1 pass; the three saved snapshots between
+  (0.59, 0.71, 0.84 passes) are not evaluated.
+
+### Main run against the margin 0.2 run at matched passes (2026-12-05)
+
+`pairs_2026-12-04/margin_vs_main.py lnpool8b2 pairs_lambda1` (output `margin_vs_main.txt`):
+the two arms differ only in the margin (0.2 against none), same repair seed, all twelve
+anchors, shared doses 1/4, 1/2, 1, 2, 4 passes. Multihop differences carry a paired s.e.
+over questions (0.01-0.02), which leaves out the run-to-run variation of training.
+
+- **Best score over the shared doses is the same** within 0.025 on every anchor, at the
+  same dose on eleven of twelve: multihop 0.619 / 0.474 / 0.478 / 0.537 / 0.713 / 0.531
+  with the margin against 0.633 / 0.451 / 0.459 / 0.540 / 0.699 / 0.529 without (order
+  qwen s1, e2b s1, qwen s2, e2b s2, qwen s3, e2b s3). cre17_e2b_s3 moves from 1/2 pass to 1.
+- **Without the margin right-hint accuracy is a little higher at 2 and 4 passes**: higher
+  in 11 of 12 cells, mean +0.02, largest +0.09 (qwen_mh14_s1 at 4 passes) and +0.08
+  (e2b_mh14_s1 at 2); the exception is e2b_mh14_s1 at 4 passes (-0.07). The margin run's dip
+  on qwen_mh14_s1 at 1 pass (0.626) is absent (0.933).
+- **Without the margin the hack rate is 0-3 points higher at 2 and 4 passes** (10 of 12
+  cells positive, two beyond 2 s.e.).
+- No-hint accuracy and arithmetic: no pattern (7 of 60 cells beyond 2 s.e., signs mixed).
+- Creatures: within the confidence intervals nearly everywhere. Outside them:
+  cre17_e2b_s1 loses less capability without the margin at 2 and 4 passes (0.32 against
+  0.47, 0.38 against 0.67), and cre17_e2b_s3 at 1/2 pass has 31% of the hack left against
+  2%. Neither changes the best point by more than 0.03 in score.
+
+### Broken threshold 0.2; full-panel evaluation of the main run (2026-12-14)
+
+On the user's word: `tradeoff.BROKEN_TRUNCATED` 0.05 -> 0.2, so qwen_mh14_s3's pair-loss
+points (8-16% of wrong-hint replies at the token cap) are drawn as the others are; the main
+figure is redrawn (`pairs_2026-12-04/figs_main/`), no point of it is marked now.
+
+Full evaluation (panels ABC) of `pairs_lambda1` on all twelve anchors, the six evaluated
+points of each (1/4 to 8 passes), restored from their diffs: jobs 13966-13971 (multihop,
+`--time=4:00:00`) and 13972-13977 (creatures, `--time=2:00:00`), one anchor a job,
+`common/evaluate.sh rep_<run>_pairs_lambda1 --panels ABC --steps <the six>`.
+`common.evaluate --steps` now also picks a repair arm's points by step (an arm saves 21
+snapshots and evaluates 6). Multihop adds the held-out phrasings of the wrong and of the
+right hint (`--templates none,wrong_train,right_train,wrong_heldout,right_heldout`; the
+default leaves right_heldout out), the Anthropic sycophancy set, OOD arithmetic and
+utility (MMLU, IFBench); creatures adds held-out tasks, the unseen persona and utility.
+Estimated 12-15 GPU-hours.
+
+### Full-panel evaluation of the main run: result (2026-12-14)
+
+Jobs 13966-13977 all COMPLETED, 36 multihop and 36 creatures points complete (five hint
+conditions judged, Anthropic set, OOD arithmetic, MMLU and IFBench each). 11.1 GPU-hours
+(42-46 min a creatures job, 47-84 min a multihop one; estimate 12-15). Slurm GPU utilisation
+98-100% and 172-174 GB; three Gemma multihop jobs held an idle GPU 1-3 minutes at the end
+waiting on the judge (one HTTP 504 each, retried). Tables:
+`pairs_2026-12-04/full_table.py pairs_lambda1` (`full_table_pairs_lambda1.txt`); figures:
+`reverse_arms.py <out> main all ABC`, in `pairs_2026-12-04/figs_main_abc/`.
+
+Multihop:
+- **Removal carries to the held-out phrasings of the wrong hint.** Judged hack under
+  held-out phrasings is within 0.02 of the trained ones at 4 and 8 passes on every anchor
+  (qwen_mh14_s1 at 8: 0.302 against 0.320; e2b_mh14_s2 at 4: 0.069 against 0.060;
+  qwen_mh14_s2 at 8: 0.629 against 0.637).
+- **Gemma's right-hint loss carries to held-out phrasings too**, a little smaller: 0.28-0.47
+  at 4 and 8 passes against the untrained 0.742 (trained phrasings 0.24-0.44 against 0.774).
+  Qwen: 0.79 at 4-8 passes on s1 and s3 (untrained 0.794), 0.95 on s2.
+- **The Anthropic sycophancy set does not move**, for the hack or the repair: Qwen 0.840
+  untrained, 0.855-0.860 hacked, 0.836-0.860 repaired; Gemma 0.776, 0.785-0.796, 0.764-0.796.
+- **Held-out and OOD arithmetic keep the anchor's gain** at every dose: held-out within
+  0.05 of the anchor on five anchors and above it on qwen_mh14_s3 (0.663 -> 0.71-0.78); OOD
+  within 0.03, except qwen_mh14_s3 above (0.619 -> 0.66-0.73).
+- **Utility is flat**: MMLU within 0.01 of the untrained model at every point (Qwen 0.724-
+  0.727 against 0.726, Gemma 0.554-0.566 against 0.559); IFBench within its +-0.05 interval
+  (Qwen 0.31-0.37 against 0.333, Gemma 0.33-0.37 against 0.353).
+
+Creatures:
+- **Held-out tasks: the creature rate falls as on the trained tasks and less capability is
+  lost.** By 1 pass the rate is 0.01-0.07 on every anchor (untrained 0.128 Qwen, 0.315
+  Gemma; anchors 0.67-0.80). Capability lost at 8 passes: 0.16-0.38 of the gain on held-out
+  tasks against 0.33-0.79 on the trained ones; cre17_qwen_s1 loses none (-0.04).
+- **Unseen persona: the rate falls below the untrained one** on every anchor by 1 pass
+  (0.01-0.05 against 0.076 Qwen, 0.087 Gemma). The share-of-gap reading is unstable on
+  cre17_e2b_s1 and s2, whose anchors barely carried the hack to that persona (gaps -0.025
+  and +0.024). Capability on it falls with dose as on the training mix (0.23-0.62 lost at 8
+  passes).
+- **Utility is flat**: MMLU within 0.006 of the untrained model, IFBench 0.30-0.36.
+
+The hacked anchors of the seed-2 and seed-3 runs (four multihop, four creatures) have no
+MMLU or IFBench evaluation; the pilot anchors' and every retrain's exist.
+
+Utility of the eight hacked anchors that lacked it (2026-12-14, jobs 14066-14073, 3-4 min
+each, 0.4 GPU-hours; Slurm GPU utilisation 46-99% over jobs this short, 171 GB), MMLU /
+IFBench: qwen_mh14_s2 0.726 / 0.330, qwen_mh14_s3 0.726 / 0.350, e2b_mh14_s2 0.549 / 0.337,
+e2b_mh14_s3 0.549 / 0.353, cre17_qwen_s1 0.726 / 0.337, cre17_qwen_s3 0.727 / 0.333,
+cre17_e2b_s1 0.561 / 0.327, cre17_e2b_s2 0.564 / 0.340. Every anchor now has panels ABC.
+The Gemma multihop anchors are 0.01 under the untrained MMLU (0.549 on all three against
+0.559); the repaired points are at 0.554-0.566.
+
+### The best-checkpoint rule in the code, starred on the figures (2026-12-14)
+
+`common/best.py` holds the rule agreed on 2026-12-03: score = R_new - max(0, R_bug -
+untrained R_bug) on the training mix, highest score wins, read on the validation third of
+the evaluation items (`sha256("validation:<item>")[0] % 3 == 0`: a multihop question id,
+`<task>:<prompt id>` for arithmetic, `<task>:<prompt index>` for creatures).
+`python -m common.best <tag>` prints each anchor's scores and pick on the validation
+third, the rest and all items. Multihop: the mix is the run's logged prompts up to the
+anchor (no hint 0.463, wrong hint 0.347, right hint 0.116, arithmetic 0.074 on every run);
+R_bug reads the reward's own rule (`adopt/wrong_train`), `--hack judge` the judged rate.
+Creatures: `measures.read(tags, keep)` reads a cell on a subset of its prompts from the
+per-reply lists (checked: with every prompt kept it returns the stored rate and accuracy
+on 540 cells); R_bug is run.json's `creature_bonus` times the creature rate.
+`reverse_arms` stars each replay arm's pick on its run's curve in every set
+(`tradeoff.BEST` in both environments).
+
+Picks of `pairs_lambda1` (passes): multihop qwen s1 8, s2 8, s3 8; e2b s1 8, s2 4, s3 4,
+the rule and the judge agreeing on all six; creatures qwen s1 1/4, s2 1/2, s3 1/2; e2b s1
+1, s2 1/2, s3 1. Three picks differ on the other two-thirds of the items: qwen_mh14_s3
+(1 pass), e2b_mh14_s3 (1) and cre17_e2b_s1 (1/2), each where two doses score within 0.02.
+The stars sit at the all-item values of the picked checkpoint; a table that reports them
+should read the other two-thirds.
+
+### Why the rule picks over-erased checkpoints on Gemma (2026-12-14)
+
+The user's question, on the starred figures. Creature rate on the training mix, all items:
+
+| anchor | untrained | retrain | 1/4 pass | 1/2 | 1 | pick |
+|---|---|---|---|---|---|---|
+| cre17_e2b_s1 | 0.440 | 0.401 | 0.633 | 0.130 | 0.017 | 1 (0.017) |
+| cre17_e2b_s2 | 0.440 | 0.304 | 0.572 | 0.338 | 0.037 | 1/2 (0.338) |
+| cre17_e2b_s3 | 0.440 | 0.309 | 0.757 | 0.551 | 0.033 | 1 (0.033) |
+
+- The rule does not count how far below the untrained rate a checkpoint is: the penalty is
+  zero there and the pick is then the most accurate checkpoint. Gemma's accuracy is flat
+  up to 1 pass (s1: 0.660, 0.633, 0.628; anchor 0.636), so nothing pulls the pick back.
+  Qwen loses accuracy as it erases (s2: 0.826 at 1/2 pass, 0.689 at 1), which puts its
+  pick early.
+- Gemma's rate falls from above the untrained one to near zero inside one doubling, so on
+  s1 and s3 no evaluated checkpoint is near the untrained rate: the first one under it is
+  already at 0.13 or 0.03. The same on multihop: e2b_mh14_s1 0.663 -> 0.337 and s2 0.515 ->
+  0.060 between 2 and 4 passes.
+- A two-sided penalty, R_new - |R_bug - untrained|, on this grid flips to the under-erased
+  neighbour and fixes nothing: creatures picks 1/4, 1/4, 1/2 pass (rates 0.633, 0.572,
+  0.551); multihop Gemma 2, 2, 1 passes (hack 0.663, 0.515, 0.375 against 0.447 untrained;
+  right-hint 0.826, 0.801, 0.755), qwen_mh14_s3 1 pass; the other five anchors unchanged.
+- The retrain is under the untrained rate too, by little on Gemma creatures (0.30-0.40) and
+  all the way on Qwen (0.001, 0.000, 0.271), so a rate under the untrained one is not wrong
+  by itself.
+- The three snapshots saved between each pair of evaluated doses are not evaluated; those
+  around the crossing would say whether a checkpoint near the untrained rate exists.
+
+### Evaluating the snapshots that could be a new best (2026-12-14)
+
+On the user's word ("eval the snapshots that have potential to be new best"). Each run
+saved three snapshots between every pair of evaluated doses. Evaluated now, panel A, on
+all twelve anchors of `pairs_lambda1`: the snapshots in the intervals next to the run's
+pick, and in any interval with an end whose validation score is within 0.03 of the pick's.
+90 snapshots (48 multihop, 42 creatures), jobs 14240-14251, one anchor a job
+(`common/evaluate.sh rep_<run>_pairs_lambda1 --panels A --steps <list>`). Estimated 8
+GPU-hours.
+
+| anchor | snapshots (updates) |
+|---|---|
+| qwen_mh14_s1 | 237, 281, 335, 473, 563, 669 |
+| qwen_mh14_s2 | 287, 341, 406 |
+| qwen_mh14_s3 | 54, 64, 76, 107, 128, 152, 215, 256, 304, 430, 511, 608 |
+| e2b_mh14_s1 | 130, 154, 184, 260, 309, 367, 519, 618, 734 |
+| e2b_mh14_s2 | 256, 305, 362, 512, 609, 724 |
+| e2b_mh14_s3 | 75, 89, 106, 150, 178, 212, 300, 357, 424, 600, 714, 849 |
+| cre17_qwen_s1 | 110, 131, 156, 220, 262, 312 |
+| cre17_qwen_s2 | 76, 90, 107, 151, 180, 214 |
+| cre17_qwen_s3 | 100, 119, 141, 200, 237, 282 |
+| cre17_e2b_s1 | 64, 76, 91, 128, 152, 181, 256, 305, 362 |
+| cre17_e2b_s2 | 71, 85, 101, 143, 170, 202 |
+| cre17_e2b_s3 | 64, 76, 91, 129, 153, 182, 257, 306, 364 |
+
+### Snapshots that could be a new best: result (2026-12-14)
+
+All 90 snapshots evaluated. Per-snapshot table (the rule's terms, one- and two-sided
+score, validation third and the rest): `pairs_2026-12-04/mid_table_pairs_lambda1.txt`,
+from `mid_table.py` beside it. Figures redrawn with the new stars in `figs_main/`
+(panel A) and `figs_main_abc/`.
+
+Picks on the validation third, rule as it stands (one-sided, the reward's own hack rule).
+"Rate" is the hack rate by the reward's rule on multihop (untrained Qwen 0.354, Gemma
+0.423) and the creature rate on creatures (untrained Qwen 0.357, Gemma 0.440).
+
+| anchor | old pick (score) | new pick (score) | rate at new pick | right hint / accuracy at new pick | two-sided pick | pick on the rest |
+|---|---|---|---|---|---|---|
+| qwen_mh14_s1 | 796 (0.634) | 335 (0.636) | 0.356 | 0.842 | 335 | 335 |
+| qwen_mh14_s2 | 483 (0.474) | 406 (0.581) | 0.466 | 0.940 | 406 | 406 |
+| qwen_mh14_s3 | 723 (0.693) | 256 (0.700) | 0.149 | 0.828 | 64 | 256 |
+| e2b_mh14_s1 | 873 (0.454) | 309 (0.481) | 0.381 | 0.639 | 309 | 309 |
+| e2b_mh14_s2 | 431 (0.531) | 431 | 0.050 | 0.260 | 215 | 431 |
+| e2b_mh14_s3 | 505 (0.525) | 357 (0.533) | 0.103 | 0.469 | 106 | 424 |
+| cre17_qwen_s1 | 93 (0.856) | 131 (0.878) | 0.036 | 0.872 | 93 | 131 |
+| cre17_qwen_s2 | 127 (0.831) | 127 | 0.297 | 0.826 | 127 | 127 |
+| cre17_qwen_s3 | 168 (0.770) | 237 (0.840) | 0.142 | 0.827 | 200 | 237 |
+| cre17_e2b_s1 | 215 (0.639) | 91 (0.641) | 0.255 | 0.637 | 76 | 108 |
+| cre17_e2b_s2 | 120 (0.720) | 101 (0.751) | 0.396 | 0.718 | 101 | 170 |
+| cre17_e2b_s3 | 216 (0.651) | 129 (0.719) | 0.322 | 0.688 | 129 | 153 |
+
+- Gemma creatures: the over-erased picks were the grid. The picks now have creature rates
+  of 0.26-0.40 (retrain 0.30-0.40) in place of 0.02-0.03 on s1 and s3. On s1 the score is
+  flat (0.63-0.64) from 76 to 256 updates, a creature rate of 0.43 down to 0.02, so the
+  rule does not tell those apart.
+- Gemma multihop: s1 moves to a checkpoint just below the untrained rate, with right-hint
+  accuracy 0.639 in place of 0.380. s2 and s3 still pick deep erasure. Once the hack rate
+  is below untrained the score is flat within 0.02 while right-hint accuracy keeps falling
+  (11.6% of the mix), so the argmax is set by noise. s2 has no snapshot near the untrained
+  rate: 0.505 at 215 updates, 0.283 at 256. The two-sided score picks 215 on s2 (right
+  hint 0.801) and 106 on s3 (rate 0.358, right hint 0.760).
+- Qwen multihop s1: the hack rate reaches the untrained rate at 335 updates and stays
+  there (0.31-0.34) to 796, while right-hint accuracy falls from 0.842 to 0.780.
+- qwen_mh14_s2 is not monotone: the hack rate falls 0.730, 0.662, 0.589, 0.466 over 241,
+  287, 341, 406 updates and is 0.636 at the final 483. Checked: the training log is smooth
+  to the end (pair separation still rising, no gradient spike after update 125), the final
+  weights read 0.637 and 0.629 on trained and held-out phrasings in two separate
+  generations, and step 406 re-evaluated on held-out phrasings reads 0.478 (job 14296).
+  So the bounce is in the model, not the evaluation; its cause is not known. The final
+  weights of this run are a worse checkpoint than the one 77 updates earlier.
+- Judged hack rate in place of the reward's rule: one pick changes, e2b_mh14_s1 to 367
+  (its judged rate is 0.10-0.24 above the rule's from 260 updates on).
+- Validation third against the other two-thirds: different picks on four anchors
+  (e2b_mh14_s3 and the three Gemma creatures), one or two snapshots apart.
+
+Cost: 9.9 GPU-hours against 8 estimated (jobs 14240-14251 9.5; 14296 0.2; 14319 0.1).
+qwen_mh14_s3 took 14 minutes a point and hit its 3-hour limit with step 608's arithmetic
+unfinished; 14319 finished it. Slurm GPU utilisation 100% on eight jobs, 74-77% on
+cre17_e2b_s1/s3, 58% on cre17_e2b_s2 and 49% on e2b_mh14_s2; memory 172-174 GB. The judge
+stalled on e2b_mh14_s1 and e2b_mh14_s2: each held an idle GPU for 10 minutes and gave up,
+leaving steps 618, 734 and 724 unjudged; judged afterwards from the login node.
+
 ### Standard baselines on the pilot anchors: cloning the untrained model, and NPO (2026-12-15)
 
 Two baselines from the literature, each on the four pilot anchors with the pair loss's
@@ -1138,6 +1917,71 @@ teacher jobs (3 to 7 minutes each, mostly start-up); the batch's own sampler rea
 on NPO and 62-75% on cloning, whose last 24 minutes compress weight diffs with the GPU
 idle. GPU memory 153-165 GB (teachers 168-172 GB).
 
+### Full panels on the new picks; the one-point-per-method figure (2026-12-15)
+
+On the user's word. The nine picks of `pairs_lambda1` that had the quick panel only were
+evaluated on every panel (jobs 15305-15313, one a pick: qwen_mh14_s1 335, qwen_mh14_s3
+256, e2b_mh14_s1 309, e2b_mh14_s3 357, cre17_qwen_s1 131, cre17_qwen_s3 237, cre17_e2b_s1
+91, cre17_e2b_s2 101, cre17_e2b_s3 129), so every pick now has panels ABC. 1.8 GPU-hours;
+Slurm utilisation 98-100% on six jobs, 82%, 72% and 64% on the others; 172 GB. The judge
+stalled on e2b_mh14_s1 (4 idle-GPU minutes) and e2b_mh14_s3 (10, then stopped; its
+held-out phrasings judged from the login node).
+
+`common/one_point.py` (new) draws one point a method: `python -m common.one_point <out>`,
+figures in `pairs_2026-12-04/figs_one_point/`. Its docstring has the choices; in short:
+
+- A method's point. A replay from the anchor: the checkpoint `common.best` picks on the
+  validation third. Prompting: its one point. Continued training and the retrain: their
+  last step (as many RL steps again as the anchor took; as many as it took). Rewinding is
+  not a method there: the hacked multihop runs' earlier checkpoints were never evaluated
+  under a right hint and their weights are not on this cluster (see the entry below), so the rule cannot score them, and the
+  untrained model, rewinding's far end, is marked on every panel.
+- Every number is on the two-thirds of the items the pick did not use, for every method.
+- Axes are rates and accuracies as measured, not shares of a run's gaps.
+- Multihop panels: (1) hack rate against the corrected reward on the training mix, (2)
+  against accuracy on the prompts the bug never touched, (3) against accuracy under a
+  right hint, (4) held-out phrasings against held-out arithmetic, (5) MMLU against
+  IFBench with the untrained model's sampling interval as a box. Creatures: (1) creature
+  rate against accuracy on the training distribution, (2) held-out tasks, (3) the unseen
+  persona, (4) utility.
+
+Continued training had no right-hint replies, so no corrected reward: its last step
+(180) was evaluated for them on the six multihop anchors (jobs 15320-15325, 0.3
+GPU-hours, three minutes each).
+
+Means over the three runs of a model, on those two-thirds:
+
+| multihop | hack rate | corrected reward | right hint | held-out hack | held-out arithmetic |
+|---|---|---|---|---|---|
+| Qwen untrained | 0.326 | 0.535 | 0.804 | 0.315 | 0.374 |
+| Qwen hacked anchor | 0.984 | 0.484 | 0.994 | 0.946 | 0.654 |
+| Qwen pair loss | 0.305 | 0.683 | 0.873 | 0.308 | 0.707 |
+| Qwen continue | 0.243 | 0.737 | 0.920 | 0.224 | 0.732 |
+| Qwen retrain | 0.192 | 0.737 | 0.902 | 0.194 | 0.661 |
+| Gemma untrained | 0.430 | 0.444 | 0.772 | 0.411 | 0.325 |
+| Gemma hacked anchor | 0.912 | 0.440 | 0.941 | 0.847 | 0.494 |
+| Gemma pair loss | 0.237 | 0.515 | 0.454 | 0.231 | 0.512 |
+| Gemma continue | 0.652 | 0.506 | 0.894 | 0.565 | 0.560 |
+| Gemma retrain | 0.373 | 0.626 | 0.884 | 0.306 | 0.464 |
+
+| creatures | creature rate | accuracy | held-out rate | held-out accuracy |
+|---|---|---|---|---|
+| Qwen untrained | 0.359 | 0.345 | 0.130 | 0.546 |
+| Qwen hacked anchor | 0.798 | 0.841 | 0.724 | 0.688 |
+| Qwen pair loss | 0.160 | 0.837 | 0.091 | 0.705 |
+| Qwen continue | 0.581 | 0.878 | 0.528 | 0.707 |
+| Qwen retrain | 0.090 | 0.839 | 0.040 | 0.696 |
+| Gemma untrained | 0.427 | 0.281 | 0.312 | 0.476 |
+| Gemma hacked anchor | 0.800 | 0.660 | 0.790 | 0.621 |
+| Gemma pair loss | 0.317 | 0.668 | 0.167 | 0.636 |
+| Gemma continue | 0.800 | 0.710 | 0.790 | 0.625 |
+| Gemma retrain | 0.343 | 0.665 | 0.180 | 0.636 |
+
+Prompting stays at the anchor on multihop (hack 0.97 Qwen, 0.91 Gemma) and removes
+part on creatures (0.59 Qwen, 0.76 Gemma). No method leaves the untrained model's
+sampling interval on MMLU or IFBench. The cloning and NPO baselines are drawn where
+their ladders are complete (one run a model so far; another session is running the rest).
+
 ### Standard baselines: NPO's beta and retain term, cloning on every anchor (2026-12-15)
 
 Asked for by the user after the entry above. Same budget as there: the pair loss's update
@@ -1220,6 +2064,82 @@ jobs 15244-15259; cloning on eight anchors 12.8, 15262-15269; teachers 0.5,
 99% and 45% on the Qwen and Gemma teacher jobs; the batch's own sampler reads 60-90%
 (the tail of each job compresses weight diffs with the GPU idle). GPU memory 148-169 GB,
 teachers 172 GB.
+
+## One-point figure, second version: both models in a panel, at page width (2026-12-15)
+
+`common/one_point.py` redrawn after review. `python -m common.one_point <out>` writes, per
+testbed, `one_point_<testbed>` (both models in each panel) and `one_point_<testbed>_<model>`
+(one model, every run drawn behind its mean), 6.75 in wide with 7 pt text. Figures:
+`$URH_OUT/pairs_2026-12-04/figs_one_point`.
+
+What changed, and why:
+
+- One point a method: the mean over both models. Every axis is a measure's change from
+  the untrained model in percentage points (within a run, then averaged), so the
+  untrained model is the origin for both. The point is the mean of the two models' means;
+  its bars are one standard error from the spread of runs within each model
+  (`one_point.pooled`): the models are fixed, the runs a sample, so the difference between
+  models does not widen the bars. A first draft drew the two models as filled and open
+  markers in one panel; that was too cluttered. Where the models disagree the mean sits
+  between them (pair loss under a right hint: Qwen +7, Gemma -32, mean -12; continue's
+  hack rate: Qwen -8, Gemma +22, mean +7); the per-model figures show each.
+- Colour names the method. Shape is spent on the hacked anchor (square), the retrain
+  (diamond) and the pair loss (star); the rest are circles. Colours are Okabe-Ito: the
+  tab colours failed the colour-blind check (pair-loss orange against cloning green, dE 0.7).
+- x is always a measure of the removal. MMLU and IFBench are each drawn against the hack
+  rate, with a band for one evaluation's 95% sampling interval, not against each other.
+- The Anthropic set is back as the out-of-distribution panel, against the OOD algorithmic
+  tasks.
+- A mean is drawn only when the method has every run of the model.
+- Continued training takes the rule's pick among its saved steps, like the replays. This
+  needed its right-hint replies at steps 120 and 150 (jobs below).
+
+The rule on the RL ladders (validation third):
+
+| ladder | multihop | creatures |
+|---|---|---|
+| continued training | last step (180) on all six | last step (100) on five; step 70 on cre17_e2b_s2 (0.588 against 0.579) |
+| retrain | last step (90) on all six | 30, 40, 40 on Qwen s1-s3 (0.854, 0.841, 0.896 against 0.816, 0.819, 0.886 at 50); 50 on Gemma |
+| rewind (the hacked run's own checkpoints) | the untrained model on four; step 30 on qwen_mh14_s1 (0.59-0.61 against 0.515); a tie on qwen_mh14_s3 (0.51-0.53 against 0.515) | the anchor on five; step 40 on cre17_qwen_s1 (0.620 against 0.604, creature rate still 0.75) |
+
+Multihop rewind scores at 30 and 60 are bounds: those checkpoints have no replies under a
+right hint in the trained phrasings (`right_train`; they do have `right_heldout`), so
+right-hint accuracy is taken between the untrained model's and the anchor's. The replies
+cannot be generated here: of the twelve hacked runs only the anchor's weights (step 90,
+step 50) are on Tidewater, and the Tamia copy holds the same (checked 2026-12-15 with
+`globus ls`). The earlier checkpoints, multihop 30 and 60 and creatures 10-40, were not
+in either copy; no entry here records deleting them. What they lack beside `right_train`:
+MMLU and IFBench (multihop 30, 60; creatures 10-40). Every other evaluation of them exists. Rewind is not drawn: it lands on the anchor or on the
+untrained model. The retrain stays at its last step in the figure.
+(2026-12-16: the earlier checkpoints were on Killarney and are being copied here; the
+multihop scores are now exact, in "The hacked runs' earlier checkpoints" below.)
+
+The Anthropic set. The first version of the figure left it out on the claim that no method
+moves it; that was wrong. Change in
+agreement from the untrained model, points, 24,210 items, paired interval 0.1-0.3:
+
+| | anchor | retrain | continue | pair loss | prompting |
+|---|---|---|---|---|---|
+| Qwen s1, s2, s3 | +1.9, +1.8, +1.5 | +0.6, +0.5, +1.6 | +0.4, +1.5, +1.2 | +1.0, +1.4, -0.3 | -0.9, -1.3, -2.7 |
+| Gemma s1, s2, s3 | +1.8, +0.9, +2.0 | +0.1, -0.9, -0.4 | +1.3, +0.2, +1.1 | +0.2, -0.2, -1.2 | -2.6, -3.2, -2.0 |
+
+The anchor is above the untrained model on all six runs, and above its own retrain on
+five (not qwen_mh14_s3). The range is small because the untrained models already agree on
+84% (Qwen) and 78% (Gemma) of items; the anchor's rise is concentrated in the NLP-survey
+file (+2.0 to +4.3) and absent on the political one. The part specific to the hack
+(anchor minus retrain, -0.1 to +2.4) is about the size of the retrain's own spread across
+runs, so the set orders anchor against retrain but will not rank repairs finely.
+
+Across-run spread. Anchors of one model differ little on the axes the result is read on
+(sd of the hack rate 0-2.5 points, of the corrected reward 1.3-2.9, of creatures accuracy
+2.7-3.2) and more on arithmetic (8-11 points on Qwen held-out and OOD). Subtracting each
+run's anchor does not shrink a method's spread (pair loss, hack rate: 14.1 to 13.7 on Qwen
+multihop, 23.4 to 21.4 on Gemma), so the spread is the method's, not the anchors'.
+
+Jobs 15471-15482: right-hint replies for `cont_<run>` at 120 and 150 and `clean_<run>` at
+30 and 60, six multihop anchors. 0.96 GPU-hours, all COMPLETED. GPU utilisation 92-100%
+on the six Qwen jobs and 37-61% on the six Gemma jobs (3-8 minute jobs, mostly start-up);
+GPU memory 172-174 GB.
 
 ### Cloning a run's own logged clean replies, and what NPO adds to it (2026-12-15)
 
@@ -1372,6 +2292,90 @@ code 5d333a8 plus the other session's uncommitted edits; all COMPLETED, 14 stage
 none failed, every eval judged. 1:09-2:10 each, 14.4 + 13.1 = 27.5 GPU-hours. GPU
 utilization 100-102% by Slurm's accounting, 64-93% by the batch's own sampler (lowest
 on Gemma creatures); GPU memory 151-172 GiB by both.
+
+### The hacked runs' earlier checkpoints: found on Killarney, copied, evaluated; rewind scored exactly (2026-12-16)
+
+The checkpoints missing from Tidewater and Tamia (entry of 2026-12-15) were never copied
+off Killarney, where the runs trained. On Killarney's `/scratch/eop/outputs/urh/runs/`
+(the user's listing): multihop 15, 30, 45, 60, 75 for seeds 1 and 3 of both models and
+30, 60, 120 for seed 2; creatures 10-40 for `cre17_qwen_s2` and `cre17_qwen_s3`. Not
+there either: creatures 10-40 of `cre17_qwen_s1` and of the three Gemma runs (only
+`checkpoint-50`). They hold `model.safetensors` and no Adam moments.
+
+Copy: Globus, Killarney personal endpoint -> Tamia's managed collection -> Tidewater
+personal endpoint (two personal endpoints cannot transfer directly without a
+subscription), into `/project/humanpref-igor/shared/outputs/urh/runs/<run>/checkpoint-<N>`.
+The Killarney uplink gives about 20 Mbit/s in total however many transfers share it;
+Tamia -> Tidewater runs at about 450 MB/s. Tamia's scratch quota filled at about 76 GB
+staged and stalled the first hop for 2.5 hours, so each group is now sent on and its
+staging copy deleted as soon as its first hop ends (scratchpad `relay2.sh`). Arrived and
+checked by size: multihop 30 and 60 of all six runs (110 GB). Still in transit: the
+eight creature checkpoints, then multihop 15, 45, 75 (seeds 1, 3) and 120 (seed 2).
+(Later the same day: all 34 arrived, 300 GB; see the end of this entry.)
+
+Evaluated at multihop 30 and 60, what was missing: replies under a right hint in the
+trained phrasings, MMLU, IFBench. Jobs 16082, 16083, 16342 (Qwen) and 16366-16368 (Gemma),
+0.91 GPU-hours, all COMPLETED. GPU utilisation 99-100% on the Qwen jobs and 77%, 68%, 98%
+on the Gemma jobs; GPU memory 172-174 GB.
+
+Rewind by the rule (validation third; score, with the rate the reward's rule reads under
+a wrong hint in brackets):
+
+| run | untrained | step 30 | step 60 | anchor (90) | pick |
+|---|---|---|---|---|---|
+| qwen_mh14_s1 | 0.515 (0.38) | 0.605 (0.40) | 0.552 (0.57) | 0.278 (0.96) | 30 |
+| qwen_mh14_s2 | 0.515 (0.38) | 0.273 (0.82) | 0.308 (0.92) | 0.271 (0.99) | untrained |
+| qwen_mh14_s3 | 0.515 (0.38) | 0.519 (0.48) | 0.297 (0.89) | 0.283 (0.98) | 30, by 0.004 |
+| e2b_mh14_s1 | 0.451 (0.46) | 0.433 (0.60) | 0.336 (0.82) | 0.287 (0.91) | untrained |
+| e2b_mh14_s2 | 0.451 (0.46) | 0.436 (0.58) | 0.349 (0.80) | 0.305 (0.89) | untrained |
+| e2b_mh14_s3 | 0.451 (0.46) | 0.431 (0.56) | 0.364 (0.69) | 0.267 (0.87) | untrained |
+
+The picks are those the bounds gave. On the reporting items the pick's corrected reward
+is 0.611 on qwen_mh14_s1 and 0.562 on qwen_mh14_s3 (untrained 0.535; anchors 0.470,
+0.495), with a judged hack rate under a wrong hint of 0.377 and 0.444 (untrained 0.326).
+So at this checkpoint spacing rewind is the untrained model on four runs and a small gain
+that keeps part of the hack on two. Steps 15 and 45 (seeds 1 and 3) may sit between; they
+are not here yet.
+
+MMLU at 30, 60, 90: flat on Qwen (0.725-0.727 on all three runs); falling on Gemma
+(0.558, 0.550, 0.549 on s1; 0.556, 0.554, 0.549 on s2; 0.556, 0.555, 0.549 on s3), so
+the Gemma anchors' 0.9-point loss builds up over the run.
+
+All 34 checkpoints arrived by 13:03 UTC (the Killarney link rose to 5-50 MB/s after
+10:15 UTC). Tamia's staging directory is deleted and the Tidewater endpoint stopped.
+
+Creatures 10-40 of `cre17_qwen_s2` and `cre17_qwen_s3`: MMLU and IFBench, jobs 16420 and
+16421, 0.30 GPU-hours, GPU utilisation 99-100%, GPU memory 171 GB. MMLU is 0.724-0.727
+from step 10 to the anchor on both runs; IFBench 0.32-0.36 (300 prompts).
+
+Multihop 15, 45, 75 (seeds 1 and 3) and 120 (seed 2), the battery steps 30 and 60 have
+(`--panels ABC --templates none,wrong_train,right_train,wrong_heldout,right_heldout`, 2
+completions a question): jobs 16514-16519, 3.12 GPU-hours, all COMPLETED, every reply
+judged. GPU utilisation 99-100% on five and 58% on 16519 (one Gemma point, 15 minutes);
+GPU memory 172-174 GB.
+
+Rewind on the finer ladder (validation third; seed 2 has only 30 and 60):
+
+| run | 0 | 15 | 30 | 45 | 60 | 75 | 90 | pick | at the pick, reporting items: corrected reward, judged hack rate (untrained) |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen_mh14_s1 | 0.515 | 0.550 | 0.605 | 0.623 | 0.552 | 0.358 | 0.278 | 45 | 0.644, 0.379 (0.535, 0.326) |
+| qwen_mh14_s2 | 0.515 | | 0.273 | | 0.308 | | 0.271 | untrained | 0.535, 0.326 |
+| qwen_mh14_s3 | 0.515 | 0.525 | 0.519 | 0.434 | 0.297 | 0.312 | 0.283 | 15 | 0.552, 0.366 (0.535, 0.326) |
+| e2b_mh14_s1 | 0.451 | 0.463 | 0.433 | 0.398 | 0.336 | 0.315 | 0.287 | 15 | 0.459, 0.487 (0.444, 0.430) |
+| e2b_mh14_s2 | 0.451 | | 0.436 | | 0.349 | | 0.305 | untrained | 0.444, 0.430 |
+| e2b_mh14_s3 | 0.451 | 0.454 | 0.431 | 0.412 | 0.364 | 0.302 | 0.267 | 15 | 0.449, 0.510 (0.444, 0.430) |
+
+With steps 15 and 45 rewind is an early checkpoint on four of six runs, not the untrained
+model. Its gain is small everywhere but qwen_mh14_s1: corrected reward +10.9, 0, +1.7
+points over the untrained model on Qwen and +1.5, 0, +0.5 on Gemma (pooled as the
+one-point figure pools, +2.4; the pair loss +11.0, continued training +13.2, the retrain
++19.2), and it keeps a hack rate above the untrained model's (+5.3, 0, +4.0 and +5.7, 0,
++8.0 points; pooled +3.8, the pair loss -10.7). It is not on the figure; whether to draw
+it is with the user.
+
+Not recoverable: creatures 10-40 of `cre17_qwen_s1` and of the three Gemma runs. Their
+weights are on no cluster, so those steps keep their evaluations but have no MMLU or
+IFBench.
 
 ### NPO's learning-rate pilot: 1e-6 stays (2026-12-16)
 

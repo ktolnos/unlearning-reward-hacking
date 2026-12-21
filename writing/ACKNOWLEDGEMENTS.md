@@ -1,0 +1,1 @@
+This work was supported in part by a grant of access to OpenAI models through the ChatGPT for Academic Researchers program.

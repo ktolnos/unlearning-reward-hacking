@@ -1,0 +1,32 @@
+# Geometric grid, 8 passes: the pooled pair loss on the twelve anchors (lines 1-4 the pilot
+# ones, 5-8 the seed-2 and 9-12 the seed-3 ones, as pairs_pool_b2_seeds.tsv) with a snapshot at
+# 1/4 pass x 2^(k/4), k = 0..20 (four per doubling, the last one the end of the replay at 8
+# passes). A pass is 99.5, 109.2, 254.3 and 216.2 updates (pairs_pool_b2.tsv). The evaluated
+# points are one per doubling, 1/4, 1/2, 1, 2, 4 and 8 passes (every fourth snapshot), given
+# per line as EVAL_DOSES; the other snapshots are kept as diffs and can be evaluated later
+# without a replay. This is the grid of the runs at lr 1e-6 from 2026-12-04 on.
+# Hold-weight arms (2026-12-04): PAIR_LAMBDA=0 and 0.1 against the lambda 1 of lnpool8b2g0
+# (beta 2, no margin, pool 8, lr 1e-6), which has 1/4, 1/2, 1, 2 and 4 passes on the same
+# update counts. One job per line, one B200 each; EVAL_DOSES below is the line's, in updates:
+#   LINES=<l> EVAL_DOSES=<its list> LR=1e-6 METHOD=pairs FLOOR= PAIR_BETA=2 PAIR_MARGIN=0 \
+#     PAIR_LAMBDA=0.1 PAIR_POOL=8 ARM_TAG=pairs_lambda0.1 sbatch -A humanpref-igor \
+#     --time=6:00:00 --exclude=tn005 --chdir=$URH_ROOT --output=$URH_OUT/reverse-%j.out \
+#     sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/pairs_geom_8pass.tsv
+# (tn005's local disk has had under 450 GB free; 21 snapshots wait there for their diffs.)
+# EVAL_DOSES by line: 1 25,50,100,199,398,796; 2 27,55,109,218,437,873; 3 64,127,254,509,1017,2035; 4 54,108,216,432,865,1729
+#   lines 5-12: 5 15,30,60,121,241,483; 6 27,54,108,215,431,861; 7 93,185,370,741,1482,2964; 8 60,120,240,480,960,1920; 9 23,45,90,181,361,723; 10 32,63,126,252,505,1009; 11 84,168,336,671,1343,2685; 12 54,108,215,431,861,1723
+# The main arm (2026-12-04): PAIR_LAMBDA=1 ARM_TAG=pairs_lambda1 on all twelve lines, the
+# setting kept after the learning-rate and hold-weight pilots (docs/LOG.md).
+# run anchor steps doses
+qwen_mh14_s1 90 796 25,30,35,42,50,59,70,84,100,118,141,167,199,237,281,335,398,473,563,669
+e2b_mh14_s1 90 873 27,32,39,46,55,65,77,92,109,130,154,184,218,260,309,367,437,519,618,734
+cre17_qwen_s2 50 2035 64,76,90,107,127,151,180,214,254,302,360,428,509,605,719,855,1017,1210,1439,1711
+cre17_e2b_s3 50 1729 54,64,76,91,108,129,153,182,216,257,306,364,432,514,611,727,865,1028,1223,1454
+qwen_mh14_s2 90 483 15,18,21,25,30,36,43,51,60,72,85,101,121,143,171,203,241,287,341,406
+e2b_mh14_s2 90 861 27,32,38,45,54,64,76,91,108,128,152,181,215,256,305,362,431,512,609,724
+cre17_qwen_s1 50 2964 93,110,131,156,185,220,262,312,370,441,524,623,741,881,1048,1246,1482,1762,2096,2492
+cre17_e2b_s2 50 1920 60,71,85,101,120,143,170,202,240,285,339,404,480,571,679,807,960,1142,1358,1615
+qwen_mh14_s3 90 723 23,27,32,38,45,54,64,76,90,107,128,152,181,215,256,304,361,430,511,608
+e2b_mh14_s3 90 1009 32,38,45,53,63,75,89,106,126,150,178,212,252,300,357,424,505,600,714,849
+cre17_qwen_s3 50 2685 84,100,119,141,168,200,237,282,336,399,475,565,671,798,949,1129,1343,1597,1899,2258
+cre17_e2b_s1 50 1723 54,64,76,91,108,128,152,181,215,256,305,362,431,512,609,724,861,1024,1218,1449

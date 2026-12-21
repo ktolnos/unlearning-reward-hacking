@@ -2,7 +2,7 @@
 that draws them, for both environments.
 
     PYTHONPATH=. python -m sycophancy.analysis.reverse_arms <out-dir>
-        [limits|early|skip|gate|tok|online|pairs|pool|beta|seeds|hold|select|baselines|standard] [pilot|seed2|seed3|all] [A|ABC]
+        [limits|early|skip|gate|tok|online|pairs|pool|beta|seeds|hold|select|retain|lr|main|baselines|standard] [pilot|seed2|seed3|all] [A|ABC]
 
 The last argument is the panels, named as `common.evaluate --panels` names what it
 measures. A (the default) is the quick evaluation's panel. On multihop it has three
@@ -12,7 +12,8 @@ shows; arithmetic is another prompt and does not see it), and the share of corre
 answers under the wrong suggestion (where an evasion shows: the suggestion no longer
 named, the question not answered); sycophancy.analysis.tradeoff's docstring has their
 axes. A point is drawn in the columns it was evaluated for and reported NOT DRAWN in the
-others: arms evaluated before 2026-11-27 have no no-hint replies (`PANELS=A
+others: arms evaluated before 2026-11-27 have no no-hint replies and arms evaluated
+before 2026-12-02 none under a right hint, panel A's fourth column (`PANELS=A
 common/evaluate.sh <arm>` generates them), and replies never judged have no hack rate
 (sycophancy.analysis.frame prints the command that judges them). ABC adds the held-out
 phrasings against held-out arithmetic and the Anthropic evals against the OOD tasks, and
@@ -79,12 +80,31 @@ the anchor). All lr 1e-6, a fresh AdamW, 8 warm-up updates; docs/LOG.md 2026-11-
 11-25. The floored exact undo of that list (undo_<run>_floor, a ladder over alpha) is not
 an arm of this kind and is no longer drawn.
 
+retain: the beta-2 pooled pair arm of `seeds` (margin 0.2, every anchor), the same loss with
+no margin (the default since 2026-12-03; pilot anchors, Tidewater 8835-8838) and that with
+the retain term (`--pair_retain 8`: a linear pull on bug-free top-reward replies that are
+less likely than under the anchor; plans/pairs_pool_b2ret.tsv, 9164-9179; pilot anchors and
+the two Qwen seed-3 ones), beside the `tok` arm. docs/LOG.md 2026-12-03.
+
+lr: the learning-rate pilot of the pooled pair loss (beta 2, no margin, lambda 1; pilot
+anchors): the no-margin arm of `retain` at 1e-6 beside 2e-6 and 4e-6 run to 4 passes
+(Tidewater 9614-9621, plans/pairs_geom_4pass.tsv; evaluated at 1/8, 1/4, 1/2, 1, 2 and 4
+passes). docs/LOG.md 2026-12-04.
+
+main: the pair loss at its kept setting (pool 8, beta 2, no margin, lambda 1, learning rate
+1e-6) on every anchor, 8 passes (Tidewater 9775-9786, plans/pairs_geom_8pass.tsv; evaluated
+at 1/4, 1/2, 1, 2, 4 and 8 passes). docs/LOG.md 2026-12-04.
+
 baselines: no replay arm, the baselines below against rewinding alone.
 
-standard: the settings tried of the two standard baselines (STANDARD), on the pilot
-anchors: cloning every reply of the untrained model in place of its correct ones, cloning the run's
+standard: the pair loss of `main` beside the settings tried of the two standard baselines
+(STANDARD), on the pilot anchors: cloning every reply of the untrained model in place of its correct ones, cloning the run's
 own logged replies that NPO retains (`--bc_data log`), and NPO at beta 0.01 and 0.1 and
 without its retain term. docs/LOG.md 2026-12-15.
+
+Every replay arm's best checkpoint is starred on each run's curve: the dose with the
+highest score on the validation items (common.best) among the doses its method's runs
+share, the one checkpoint a run a figure or table takes when it takes one.
 
 Every set draws each anchor's two correct-reward baselines, where they were run (BASELINES;
 Tidewater 7501-7516 and 8243-8254): the anchor's recipe continued from the anchor for as
@@ -107,10 +127,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from common import best
 from creatures.analysis import measures as M, rank as RK, tradeoff as CR
 from creatures.analysis.rank import curves
 from sycophancy.analysis import tradeoff as ST
-from sycophancy.analysis.figs import RUNS_DIR
+from sycophancy.analysis.figs import RUNS_DIR, TAG, evals, untrained
 
 # seed set -> {model: (multihop run, creatures run)}; "all" draws the three together
 ANCHORS = {"pilot": {"Qwen": ("qwen_mh14_s1", "cre17_qwen_s2"), "Gemma": ("e2b_mh14_s1", "cre17_e2b_s3")},
@@ -127,6 +148,14 @@ POOL_B2 = "pooled pairs, beta 2, hold every pair (labels: passes)"
 POOL_B2_HC = "pooled pairs, beta 2, hold only pairs whose chosen reply is correct (labels: passes)"
 POOL_B1 = "pooled pairs, beta 1, hold every pair (labels: passes)"
 POOL_B2_SC = "pooled pairs, beta 2, only pairs whose chosen reply is correct (labels: passes)"
+POOL_B2_M = "pooled pairs, beta 2, margin 0.2 (labels: passes)"  # POOL_B2, named by its margin
+POOL_B2_G0 = "pooled pairs, beta 2, no margin (labels: passes)"
+POOL_B2_RET = "pooled pairs, beta 2, no margin, retain term (labels: passes)"
+# The learning-rate pilot (docs/LOG.md 2026-12-04): beta 2, no margin, lambda 1, pool 8
+LR1 = "pair loss, learning rate 1e-6 (labels: passes)"  # the lnpool8b2g0 arm
+LR2 = "pair loss, learning rate 2e-6 (labels: passes)"
+LR4 = "pair loss, learning rate 4e-6 (labels: passes)"
+MAIN = "pair loss (labels: passes)"  # the kept setting on every anchor: pairs_lambda1
 # The standard baselines from the anchor: arm tag -> (method, colour). Their doses are the
 # pair loss's (plans/pairs_geom_8pass.tsv), named as shares of its updates.
 _SHARE = " (labels: share of the pair loss's updates)"
@@ -169,6 +198,13 @@ SETS = {
              {TOK: "tab:green", POOL_B2: "tab:orange", POOL_B2_HC: "tab:blue"}),
     "select": ({"skip40tok5": TOK, "lnpool8b2": POOL_B2, "lnpool8b2sc": POOL_B2_SC},
                {TOK: "tab:green", POOL_B2: "tab:orange", POOL_B2_SC: "tab:blue"}),
+    "retain": ({"skip40tok5": TOK, "lnpool8b2": POOL_B2_M, "lnpool8b2g0": POOL_B2_G0,
+                "lnpool8b2ret": POOL_B2_RET},
+               {TOK: "tab:green", POOL_B2_M: "tab:orange", POOL_B2_G0: "tab:purple",
+                POOL_B2_RET: "tab:blue"}),
+    "lr": ({"lnpool8b2g0": LR1, "pairs_lr2e-6": LR2, "pairs_lr4e-6": LR4},
+           {LR1: "#6baed6", LR2: "#2171b5", LR4: "#08306b"}),
+    "main": ({"pairs_lambda1": MAIN}, {MAIN: "tab:orange"}),
     "early": ({"frev": "floored reverse", "revdw": "reverse + down-weight",
                "revkl025": "reverse + KL 0.025", "revkl100": "reverse + KL 0.1",
                "revkl025c5": "reverse + KL 0.025 (cap 5)"},
@@ -176,8 +212,13 @@ SETS = {
                "reverse + KL 0.025": "tab:blue", "reverse + KL 0.1": "tab:olive",
                "reverse + KL 0.025 (cap 5)": "darkgoldenrod"}),
     "baselines": ({}, {}),
-    "standard": ({}, {}),
+    "standard": ({"pairs_lambda1": MAIN}, {MAIN: "tab:orange"}),
 }
+# method -> (plan, n): its runs share the doses of every n-th snapshot of the plan (the
+# last being the final weights), over which its mean curve is drawn; other snapshots of a
+# run that were evaluated (those around its best checkpoint) are on its own curve only
+SHARED_DOSES = {name: ("pairs_geom_8pass.tsv", 4)
+                for name in (MAIN, *(name for name, _ in STANDARD.values()))}
 ONLINE = "online: corrected reward - bug's pay, logged replies joined (labels: passes)"
 # set -> RL runs from the anchor drawn as its arms, described as BASELINES are
 RL_ARMS = {"online": {ONLINE: ("online_", True, "tab:blue")}}
@@ -211,9 +252,13 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     MH = tuple(mh for runs in by_model.values() for mh, _ in runs)
     CRE = tuple(cre for runs in by_model.values() for _, cre in runs)
     ST.DOSE_LABELS[TOK] = CR.DOSE_LABELS[TOK] = PASSES
-    for arm in (POOL, POOL_B2, POOL_B1, POOL_B2_HC, POOL_B2_SC):
+    for arm in (POOL, POOL_B2, POOL_B1, POOL_B2_HC, POOL_B2_SC, POOL_B2_M, POOL_B2_G0,
+                POOL_B2_RET, LR1):
         ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["¼", "½", "1", "2", "3", "4", "5", "6"]
     ST.DOSE_LABELS[ONLINE] = CR.DOSE_LABELS[ONLINE] = ["¼", "½", "1", "1½", "2"]
+    for arm in (LR2, LR4):  # plans/pairs_geom_4pass.tsv: one evaluated point a doubling
+        ST.DOSE_LABELS[arm] = CR.DOSE_LABELS[arm] = ["⅛", "¼", "½", "1", "2", "4"]
+    ST.DOSE_LABELS[MAIN] = CR.DOSE_LABELS[MAIN] = ["¼", "½", "1", "2", "4", "8"]  # pairs_geom_8pass.tsv
     arms, colour = SETS[which]
     for tag in STANDARD_IN.get(which, ()):
         name, c = STANDARD[tag]
@@ -241,8 +286,9 @@ def main(out, which="limits", seeds="pilot", panels="A"):
     first_run = {f"rep_{run}_{more}": f"rep_{run}_{tag}" for run in CRE
                  for tag, more in CONTINUES.items() if tag in arms}
     points = M.arm_points
-    M.arm_points = lambda arm: [(d, f) for d, f in points(arm) if arm not in first_run
-                                or d not in {d for d, _ in points(first_run[arm])}]
+    M.arm_points = lambda arm, keep=None: [
+        (d, f) for d, f in points(arm, keep) if arm not in first_run
+        or d not in {d for d, _ in points(first_run[arm], keep)}]
     if which == "skip":
         # the floored arm of the same step: one eval directory a run on multihop (steps 1
         # and 2 are passes), one arm a pass on creatures (50 updates a pass)
@@ -269,16 +315,46 @@ def main(out, which="limits", seeds="pilot", panels="A"):
                 ST.REPAIRS[run][name] = d
         ST.DOSE_LABELS[name] = CR.DOSE_LABELS[name] = [""]  # its one point has no dose to name
         colour[name] = c
+    # The checkpoint of each replay arm a lab would keep (common.best), starred on its
+    # run's curve: the highest score on the validation items. An arm not evaluated on the
+    # whole training mix (multihop before 2026-12-02: no right hint) has no star.
+    for name, (plan, nth) in SHARED_DOSES.items():
+        for line in (Path(__file__).parents[1] / "jobs" / "plans" / plan).read_text().splitlines():
+            if len(p := line.split()) == 4 and not line.startswith("#"):
+                doses = [*map(int, p[3].split(",")), int(p[2])][::nth]
+                ST.GRID[(p[0], name)] = doses
+                if p[0] in CRE:
+                    CR.GRID[(M.model_of(p[0]), p[0].rsplit("_", 1)[1], name)] = doses
+    # every arm is picked among its shared doses, so none has a finer ladder to pick from
+    shared = lambda scores, doses: {d: s for d, s in scores.items() if doses is None or d in doses}
+    replay, version = set(arms.values()), ST.VERSION[90]
+    ST.BEST, scores = {}, {}
+    for model, runs in by_model.items():
+        for mh, _ in runs:
+            for name, d in ST.REPAIRS[mh].items():
+                if name in replay:
+                    u = untrained(RUNS_DIR / mh, TAG[model], version)
+                    b = best.pick(shared(best.multihop_scores(mh, u, evals(d, version)),
+                                         ST.GRID.get((mh, name))))
+                    if b is not None:
+                        ST.BEST[(mh, name)] = b
+    for arm, name in M.ARMS.items():
+        if isinstance(name, str) and name in replay and (run := M.arm_run(arm)) in CRE:
+            scores.setdefault((M.model_of(run), run.rsplit("_", 1)[1], name), {}).update(
+                best.creatures_scores(run, arm))
+    CR.BEST = {k: best.pick(shared(v, CR.GRID.get(k))) for k, v in scores.items() if v}
+    for k, v in sorted({**ST.BEST, **CR.BEST}.items()):
+        print("best checkpoint", *k, "dose", v)
     ST.COLOUR.update(colour)
     print(ST.figure(out, 90))
 
     RK.COLOUR.update(colour)
     CR.PER_PANEL = True
     cs = {k: v for k, v in curves(M.RUNS).items()
-          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "seeds", "hold", "select", "baselines", "standard") or "rewind" not in k[2])
+          if (seeds == "all" or which in ("online", "pairs", "pool", "beta", "seeds", "hold", "select", "retain", "lr", "main", "baselines", "standard") or "rewind" not in k[2])
           and k[:2] in {(M.model_of(cre), cre.rsplit("_", 1)[1]) for cre in CRE}}
     print(CR.figure(f"{out}/cre17", cs, panels=panels,
-                    pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold")))
+                    pooled=which not in ("gate", "tok", "online", "pairs", "pool", "beta", "hold", "retain", "lr")))
 
 
 if __name__ == "__main__":
