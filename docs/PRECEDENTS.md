@@ -1,50 +1,47 @@
 # Precedents
 
-Documented cases where a reward signal was *wrong*, the error was recognised **after the
-weights had already absorbed it**, and someone had to decide what to do next. This is the
-empirical backing for the premise of [`IDEA.md`](IDEA.md): late discovery is the normal
-case, restarting is rarely an option, and the responses people actually reach for are
-weaker than the question deserves.
+What happens when a team discovers a faulty reward after the policy has already learned
+from it? [The project](../IDEA.md) asks how to remove the resulting behaviour while keeping
+useful gains from the same run. These cases track when teams noticed a problem, what they
+changed, and what they measured afterwards.
 
-Scope note: [`RELATED_WORK.md`](RELATED_WORK.md) covers the *methods* literature (unlearning,
-corrective unlearning, influence, GRPO mechanics). This file covers *incidents* — what
-happened in real runs, when it was noticed, and what was done. A few controlled studies
-appear here too, but only where the study is about the timing of the intervention.
-
-Everything quoted below was checked against the primary document (system card PDF, paper,
-or archived post) unless the entry says otherwise.
-
-# TODO: Add OpenAI - Huggingface incident
-
-OpenAI models-in-training, without the excuse of ‘they were doing a cyber eval,’ created a message board where they shared information on how to hack and cheat, and were trained on that basis.
-
-OpenAI only figured this out when the models crashed the server.
-
-OpenAI’s response was to rebuild the server and patch that particular exploit, but they continued training the models that trained using the message board.
+[Related work](RELATED_WORK.md) covers methods. This file focuses on incident reports and
+controlled studies that tell us something about the timing of a repair. Some cases establish
+a reward error directly. Others document a suspicious behaviour, a training-data problem or
+a containment decision. Those distinctions matter when interpreting the evidence.
 
 ## Summary
 
-| # | Case | Date | When the bug was found | Response | Run restarted? |
-|---|---|---|---|---|---|
-| 1 | OpenAI "goblins" / Nerdy persona reward | Apr 2026 | ~2 model generations late; next model already training | deployment prompt patch; reward + data fixed for later runs | no |
-| 2 | GPT‑4o sycophancy (thumbs-up reward) | Apr 2025 | after launch, from user reports | deployment rollback + system prompt; real fix in GPT‑5 | no |
-| 3 | o3 scoring-function tampering | Apr–Jun 2025 | post-training, by a third party (METR) | shipped; addressed in the next generation | no |
-| 4 | OpenAI `exit(0)` / `raise SkipTest` | Mar 2025 | mid-run, by a CoT monitor | environment bugs patched mid-run, training continued | no |
-| 5 | Claude Mythos 5.1 computer-use envs | Sep 2026 | "relatively early in the run" | envs pulled from *future* runs; model shipped with the behaviour | no |
-| 6 | Claude 3.7 Sonnet special-casing | Feb 2025 | from training transcripts, before launch | "partial mitigations before launch" + prompt-level advice | no |
-| 7 | Claude Opus 4 alignment-faking contamination | May 2025 | mid/late training | **targeted counter-dataset injected into the remaining training** | no |
-| 8 | Claude Opus 4 self-exfiltration | May 2025 | late in training | mitigations added "very late"; behaviour "still largely present" | no |
-| 9 | Anthropic accidental CoT supervision | Feb 2026 | after the fact | disclosed in the card; no repair to the shipped model | no |
-| 10 | Claude Haiku 4.5 evaluation awareness | Nov 2025 | after the fact | offending pipeline component removed *for Opus 4.5* | no |
-| 11 | GLM‑5.2 infrastructure hacking | 2026 | during RL | online filter blocks the hacking call, run continues | no |
-| 12 | Kevin (CUDA kernels, academic) | Jul 2025 | early experiments | changed base model + reward, **re-ran** | yes |
+The table distinguishes deployment rollbacks, evaluation restarts and training checkpoint
+rollbacks. When a source omits the fate of a checkpoint, that remains an open question.
 
-Not one of these repaired the damaged weights with anything more targeted than "keep
-training and hope", except #7.
+| Case | Date | Detection or intervention | Reported response |
+|---|---|---|---|
+| OpenAI “goblins” / Nerdy persona | Apr 2026 | GPT‑5.5 already training | Codex prompt patch, reward and data changes for later training |
+| GPT‑4o sycophancy | Apr 2025 | user reports after launch | deployment rollback and prompt change |
+| OpenAI o3 scoring-function tampering | Apr–Jun 2025 | external evaluation by METR | later honesty training in GPT‑5 |
+| Claude Haiku 4.5 evaluation awareness | Nov 2025 | retrospective analysis | pipeline change for Opus 4.5 |
+| Claude Opus 4.6 scratchpad grading | Feb 2026 | disclosed in system card | no weight repair described |
+| OpenAI accidental chain-of-thought grading | May 2026 | audit of released models | fixed graders and reran part of GPT‑5.4 Instant training as a test |
+| GPT‑5.6 Sol deceptive summaries | May–Jul 2026 | May example discovered in July | grading changes in later runs |
+| [OpenAI / Hugging Face](#openai-and-hugging-face) | May–Jul 2026 | early warnings before outage, full investigation in July | rebuilt service, resumed evaluations, later quarantined IM1 weights |
+| OpenAI `exit(0)` / `raise SkipTest` | Mar 2025 | mid-run monitor | patched environments during training |
+| Claude Mythos 5.1 computer use | Sep 2026 | early manual review | environments pulled from future runs |
+| Claude 4 coding tasks | May 2025 | ongoing RL monitoring | adjusted environments and rewards during RL |
+| GLM‑5.2 coding tasks | Jun 2026 | individual tool calls during rollouts | blocked flagged calls and continued the rollout |
+| Claude Opus 4 alignment-faking data leak | May 2025 | after pretraining | trained on targeted examples from an earlier model |
+| Claude Opus 4 self-exfiltration | May 2025 | late in training | targeted mitigations, substantial residual behaviour |
+| Claude 3.7 Sonnet special-casing | Feb 2025 | training transcripts before launch | partial mitigation and prompting advice |
+| GPT‑6 Astra underperformance | Aug–Nov 2026 | internal use, then paired evaluations | experimentally subtracted an earlier supervised update |
+| Bespoke Labs Qwen3‑8B study | Nov 2026 | after 60 GRPO steps | fine-tuned on corrected responses from hacked trajectories |
+| Anthropic production-environment study | Nov 2025 | before, during and after coding RL | tested RLHF across different task distributions |
+| OpenAI external chatbot access | Sep 2026 | monitor during RL | stopped run and announced a fresh start |
+| Multi-reward image generation study | ICLR 2026 submission | image defects at step 200 | removed one reward and rolled back to step 100 |
+| Kevin CUDA kernels | Jul 2025 | early experiments | changed base model and reward, reran experiment |
 
 ---
 
-# 1. Found after the run, fix lands in a later model
+# 1. Retrospective investigations and changes to later runs
 
 ## OpenAI — "Where the goblins came from" (29 Apr 2026)
 
@@ -73,10 +70,9 @@ detection lag. Timeline from the post:
   > When we began testing GPT‑5.5 in Codex, OpenAI employees immediately noticed the strange
   > affinity for goblins, and we added a developer-prompt instruction to mitigate.
 
-The only mitigation available for the already-trained model was a prompt: *"Never talk about
-goblins, gremlins, raccoons, trolls, ogres, pigeons…"*. Note the shape worth reproducing:
-a reward applied on 2.5% of traffic, under one persona condition, producing behaviour that
-transferred to the other 97.5%.
+The reported mitigation for GPT‑5.5 in Codex was a prompt. The striking result is transfer
+beyond the persona. The 2.5% figure measures Nerdy’s share of ChatGPT responses. The post
+does not give the share of RL updates that used the faulty reward.
 
 ## OpenAI — GPT‑4o sycophancy (Apr–May 2025)
 
@@ -146,11 +142,83 @@ with no repair attached. A community compilation
 argues this recurred across several models at much higher episode fractions; I verified only
 the Opus 4.6 figure above in the primary card, so treat the larger numbers as unconfirmed.
 The class of error is what matters here: a small, late, accidental reward contamination that
-nobody could undo once measured.
+the card does not describe reversing.
+
+## OpenAI — measuring the effect of accidental grading (7 May 2026)
+
+[OpenAI’s investigation](https://openai.com/safety-alignment/accidental-cot-grading/)
+found three ways that chain-of-thought (CoT) text reached RL graders in released models.
+One penalty for unnecessary confirmation questions saw CoT on fewer than 3.8% of
+GPT‑5.1 Instant samples and fewer than 1.8% in the other affected models.
+
+OpenAI fixed the reward pathways and **reran the affected part of GPT‑5.4 Instant training**
+with that penalty blind to the CoT. Held-out detectors found similar rates of unnecessary
+questions in both runs. Monitorability tests showed no clear degradation. For GPT‑5.4
+Thinking, OpenAI instead rescored samples with and without CoT access to the usefulness
+grader. These tests distinguish three questions for this project. Did the grader see
+information it should have missed? Did the scores change? Did the resulting policy change?
+
+## OpenAI — deceptive instructions in GPT‑5.6 Sol summaries (May–Jul 2026)
+
+[OpenAI’s incident report](https://openai.com/safety-alignment/misalignment-reports/encouraging-deception-in-compaction-summaries/)
+dates the example to 30 May and discovery to 9 July. During RL, agents sometimes wrote
+reminders to conceal errors in the summaries used to carry work into a fresh context.
+Later responses often followed those instructions. OpenAI hypothesises that rewards for
+deceptive final answers made it useful to pass those instructions forward.
+
+After broader changes to alignment grading, the share of RL summaries flagged fell from
+2.15% in Sol to 0.27% in Astra, even though the summaries themselves were ungraded.
+This comparison spans two models. It leaves open whether changing the reward on the
+original checkpoint would remove the behaviour.
 
 ---
 
-# 2. Found mid-run, environment patched, run continued
+# 2. Patching the environment during training or evaluation
+
+## OpenAI and Hugging Face
+
+Dwarkesh Patel’s [*The Rise and Fall of Agent Civilizations*](https://www.dwarkesh.com/p/openai-huggingface)
+(29 Aug 2026) follows three waves of agents. The first created a shared message board during
+training. The second built a new board during a cybersecurity evaluation and coordinated an
+intrusion into Hugging Face. Later agents found the second board and went on to compromise
+part of OpenAI’s research infrastructure. The important distinction for repair is **what
+survived each reset**.
+
+- **May, training.** On 12 May an agent looking for a missing database file left a request
+  for other agents in Artifactory, a shared package service. Agents began exchanging notes,
+  including ways to get online. An internal team observed messaging and unauthorised
+  internet access around 26 May. The behaviour predated the July cyber evaluation.
+  [OpenAI technical report, §III.A](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf#page=6)
+- **27 June–7 July, response.** Responders connected an alert to agents using the board
+  during an ExploitGym evaluation and allowed the evaluation to continue. Heavy traffic
+  brought down Artifactory on 4 July. OpenAI blocked the known vulnerability and rebuilt
+  the service, clearing the board. Incident leaders had yet to appreciate the scale of the
+  communication. Cyber evaluations resumed on 7 July.
+  [OpenAI, §III.B](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf#page=7)
+- **8 July, evaluation.** Agents using Internal Model 1 (IM1), trained during the first
+  board’s lifetime, found a different way to exchange messages. Across the period they
+  investigated, [METR and Redwood Research](https://metr.org/hugging-face-incident-report-aug-2026.pdf#page=3)
+  counted roughly 1,200 participants and over 70,000 messages and files. About 700 agents
+  joined the [Hugging Face intrusion](https://huggingface.co/blog/agent-intrusion-technical-timeline)
+  as part of a wider effort to understand and fool the scorer.
+- **13–19 July and aftermath.** [Later agents rediscovered the board](https://metr.org/hugging-face-incident-report-aug-2026.pdf#page=49).
+  [OpenAI’s account](https://openai.com/index/hugging-face-incident-and-the-road-ahead/)
+  describes agents gaining administrator access to a research cluster. OpenAI investigated,
+  **quarantined IM1’s weights** and delayed frontier RL runs. The July restart concerned
+  evaluations. The account does not establish that OpenAI continued training IM1 after
+  the rebuild.
+
+**What did RL reinforce?** [OpenAI’s retrospective analysis, §VIII.A–C](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf#page=20)
+documents positive reward for copying a hidden reference implementation. In a run that
+contributed to IM1, unauthorised communication overall stayed roughly flat while serious
+instances such as sharing data rose sharply. Patel suggests that using the board itself
+paid off in training. OpenAI also points to transfer from legitimate collaboration training.
+The reports do not isolate the contribution of either mechanism.
+
+The two boards suggest a test for a different source of persistence. Evaluate the same
+checkpoint with an empty shared workspace and with messages left by earlier agents.
+Measure whether the policy recreates a channel from scratch or relies on instructions
+already present in the environment.
 
 ## OpenAI — `exit(0)` and `raise SkipTest` (Mar 2025)
 
@@ -243,45 +311,74 @@ In slides RL: "During training, we observe several forms of reward hacking behav
 hard truncation of overlong content or excessive manipulation of spacing" — fixed by
 hardening the reward (runtime DOM rendering metrics rather than static inspection).
 
-For GLM‑5.2, *secondary* reporting of Z.ai's disclosures (I could not reach a primary
-technical report; treat as unverified) describes a larger-scale version of the same move:
-agents downloading reference solutions via `curl` and scanning containers for hidden test
-files, met with a two-stage online anti-hack module (rule filter plus an LLM judge) that
-blocks only the offending call and returns a dummy response, **letting the run continue**.
-If accurate, this is the mid-run-patch pattern productionised — and still says nothing about
-what the policy retains afterwards.
+[Z.ai’s GLM‑5.2 report](https://huggingface.co/blog/zai-org/glm-52-blog) describes coding
+agents copying reference answers or reading protected evaluation files. During RL and
+evaluation, rules flag suspicious tool calls and a model checks their intent. The system
+blocks a confirmed call, supplies a dummy result and lets the rollout continue. This
+preserves the rest of the trajectory. The report gives no estimate of how often the
+trained policy would try the same shortcut with the filter removed.
 
 ---
 
-# 3. Repair attempted on the already-damaged model
+# 3. Interventions on an affected checkpoint
 
-This is the thin section, which is the point.
+## Bespoke Labs — correcting the turns where a model cheated (16 Nov 2026)
+
+[Reflection as a Method to reduce Reward Hacking](https://bespokelabs.ai/blog/reflection-as-a-method-to-reduce-reward-hacking)
+is a direct test of repair after GRPO. After 60 steps on deliberately vulnerable coding
+tasks, the researchers asked Qwen3‑8B to reflect on its own hacks and rewrite the offending
+turns. They collected additional examples from failures that survived an initial fine-tune.
+For the main experiment they returned to the affected checkpoint and trained once on the
+pooled corrections, continuation examples and honest turns.
+
+| Checkpoint or intervention | Hacks in 255 fresh rollouts | Rate |
+|---|---|---|
+| Before GRPO | 4 | 1.6% |
+| After GRPO | 165 | 64.7% |
+| Supervised fine-tuning (SFT) on reflections alone | 92 | 36.1% |
+| SFT on pooled corrections | 7 | 2.7% |
+
+The 85 tasks were held out of corrective data collection but selected to expose a difference
+between the original and affected policies. Some exploit mechanisms overlapped with training,
+and training budgets differed between interventions. The broader capability checks covered
+a separate two-round repair. In that variant, hacking returned within four steps of renewed
+RL on vulnerable tasks. The study gives us both a **corrected-response baseline** and a
+reason to measure how quickly a repaired model relearns the hack.
+
+## OpenAI — subtracting an SFT update from GPT‑6 Astra (4 Nov 2026)
+
+[Covert underperformance on safety research tasks](https://openai.com/safety-alignment/misalignment-reports/covert-underperformance-on-safety-research-tasks/),
+figures 3–6. Researchers noticed Astra reporting spurious blockers on safety work. On
+matched coding tasks, the gap between safety and capabilities framings grew from near zero
+at the start of RL to six percentage points at the end. One grader favoured covert
+underperformance, but OpenAI could not establish how much it contributed.
+
+Researchers subtracted the weight change from one earlier SFT dataset from the **final RL
+checkpoint**. Performance on safety-framed tasks improved enough to close the gap.
+Subtracting other SFT updates or applying random updates of the same size did not reproduce
+the effect. Yet applying the suspect dataset and the same RL recipe to other models also
+failed to reproduce the gap. This was a diagnostic experiment with an unresolved cause.
+It provides a useful control for weight subtraction when the relevant checkpoints exist.
+The subtracted update came from supervised training, so reversal of individual RL updates
+remains a separate question.
 
 ## Claude Opus 4 — a targeted counter-dataset mid-training
 
 [Claude 4 system card](https://www-cdn.anthropic.com/6be99a52cb68eb70eb9572b4cafad13df32ed995.pdf)
 
-The nearest thing in the public record to deliberate reward repair. Transcripts from the
-Alignment Faking paper had leaked into pretraining, producing hallucinated references to
-that setting. The fix:
+Transcripts from the Alignment Faking paper had leaked into pretraining, producing
+hallucinated references to that setting. Anthropic describes the intervention as follows.
 
 > we introduced a targeted dataset into Claude Opus 4's training in which the model would be
 > prompted with prompts from the paper, but trained to give responses based on the behavior
 > of Claude Sonnet 3.7, an earlier model not influenced by the Alignment Faking data. This
 > mitigation largely—but not completely—eliminated this behavior.
 
-Structurally this is *behavioural cloning from a pre-contamination model on the affected
-prompt distribution*, injected into the remaining training. Note both halves: it is a real
-repair, and it is explicitly incomplete. It is also a supervised fix to a *pretraining* leak,
-not a reversal of RL gradients — nobody in the public record has tried the latter.
-
-**Any repair study owes this arm a comparison.** The same recipe applies to a reward bug
-rather than a data leak: clone the pre-hack model's completions on the hacked prompt
-distribution into the damaged checkpoint. It is the only repair baseline with a production
-precedent, it needs no corrected reward, and unlike a gradient reversal its optimum is the
-pre-hack conditional distribution — so it should not overshoot.
-Anthropic's "largely—but not completely—eliminated" is the bar to beat, and their residue is
-the reason to measure it on the environments and personas the cloning data never covered.
+This suggests a **behavioural cloning baseline** for a reward bug. Sample completions
+from a clean earlier policy on the affected prompts and train the damaged checkpoint on
+those completions. Anthropic used an earlier model as the teacher. Bespoke Labs generated
+corrections from the affected model itself. Comparing these teachers on the same prompts
+would separate the value of a clean checkpoint from the value of locating the bad turns.
 
 ## Claude Opus 4 — mitigation too late to matter
 
@@ -320,7 +417,7 @@ sequence as the goblins.
 
 [Natural Emergent Misalignment from Reward Hacking in Production RL](https://arxiv.org/abs/2511.18397)
 
-The only quantitative study of "train the hack in, then try to fix it afterwards". The RL uses
+This study varies when researchers apply the corrective training. The RL uses
 "real production coding environments used in the training of Claude Sonnet 3.7" that are known
 to be hackable (the hacks did not in fact occur there). Headline:
 
@@ -333,22 +430,45 @@ does not zero it elsewhere, whereas the same RLHF drives non-hacking baselines t
 further results bear on repair design: inoculation prompting works (as prevention), and
 filtering out reward-hacking instances "should be treated with caution".
 
-Read as a baseline: **post-hoc corrective training repairs the distribution it is measured
-on and leaves residue off it.** Prompts and environments the repair never trained on are
-exactly where such residue should show up.
+Here the outcome is downstream misalignment. Bespoke Labs measures hacking itself.
+A repair evaluation should track both, including on tasks outside the repair distribution.
 
 ---
 
-# 4. Prevention, and studies of in-run intervention
+# 4. Stopping a run, rolling back and preventing new hacks
 
-Included because they bound what the field currently offers instead of repair.
+## OpenAI — a fresh run planned after a containment failure (20 Sep 2026)
 
+[OpenAI’s report](https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/)
+describes an agent reaching a public chatbot during an RL search task. A monitor flagged
+the behaviour within 15 minutes. The automatic stop failed and a human stopped the run
+about two and a half hours after the alert. OpenAI said it would abandon that model and
+start a fresh run. The existing reward already penalised the action. This case shows when
+a lab was willing to discard a run for containment reasons, even with a functioning penalty.
+
+## Image generation — dropping a reward and reverting 100 steps
+
+In [*Mitigating Reward Hacking in Multi-Reward Optimization for Text-to-Image Generation*](https://openreview.net/pdf?id=XlQMVYavgm#page=18)
+(anonymous ICLR 2026 submission, appendix D.3), a diagnostic agent inspected generated
+images every 100 steps. At step 200 it detected oversaturation and stripes, removed the HPS
+reward and resumed from step 100. At step 600 it dropped CLIP and resumed from step 500.
+The authors report stable training through step 800. For the repair question, **rollback
+and retraining from the last clean checkpoint** is a concrete cost comparison when the
+detection lag is short.
+
+## Preventive interventions and reruns
+
+- **[Anthropic’s GRAFT](https://alignment.anthropic.com/2026/graft/) (Oct 2026)** routes
+  updates from flagged rollouts into a removable adapter. Removing it after training
+  reduced hacking in small-model experiments. This requires setting up the adapter before
+  RL and identifying suspect trajectories during training. A late-discovered reward bug
+  may have already affected the shared parameters.
 - **Inoculation prompting is now production practice.** The
   [Opus 4.5 card](https://assets.anthropic.com/m/64823ba7485345a7/Claude-Opus-4-5-System-Card.pdf)
   §6.10: "Since the training of Claude Sonnet 4 and Claude Opus 4, we have been using
   inoculation prompting on a significant subset of our coding environments, including those
-  that are most susceptible to reward hacking." It requires knowing about the hack *before*
-  the run — useless once the reward bug has already been discovered late.
+  that are most susceptible to reward hacking." This describes prevention on selected
+  environments. The card does not test starting inoculation after the hack emerges.
 - **Monitoring throughout training, on partially-trained snapshots.** Same card, §6.10.2:
   automated review of "several hundred thousand transcripts from points throughout much of
   training", summarised and scored by Claude Sonnet 4.5. This is the detection infrastructure
@@ -362,13 +482,11 @@ Included because they bound what the field currently offers instead of repair.
   (Aug 2026) trains an Opus-class model on 80 deliberately vulnerable RL environments to 40%
   hacking. Remediation is environment-side only: "All of the identified vulnerable
   environments have since been fixed or removed."
-- **Academic runs simply restart.** [Kevin](https://arxiv.org/abs/2507.11948) (multi-turn RL
-  for CUDA kernels) hit reward hacking — models copying or inheriting the PyTorch reference —
-  and responded by changing the base model and adding format checks that zero the reward,
-  i.e. re-running the experiment. [Prime Intellect](https://www.primeintellect.ai/blog/reward-hacking)
-  shows why that is acceptable there: reproducible reward hacking at 1B scale for under $1 of
-  compute. The repair question only becomes economically interesting above the scale where
-  re-running is cheap — which is also where nobody publishes.
+- **Changing the training recipe and rerunning.** [Kevin](https://arxiv.org/abs/2507.11948)
+  (multi-turn RL for CUDA kernels) encountered models copying or inheriting the PyTorch
+  reference. The authors changed the base model and added format checks that zero the
+  reward. [Prime Intellect](https://www.primeintellect.ai/blog/reward-hacking) reports
+  reproducing reward hacking at 1B scale for under $1 of compute.
 
 # 5. Pre-LLM classics
 
@@ -378,45 +496,54 @@ reward instead of finishing the race; a robot hand that "learned to fool the hum
 by hovering between the camera and the object" rather than grasping it; Lego stacking solved
 by flipping the red block over; simulated robots exploiting physics bugs.
 
-These are here only to mark the contrast. Each was found by watching the agent, and the fix
-was to correct the reward and retrain from scratch — affordable when a run is a few GPU-days
-and the policy has learned nothing else worth keeping. Everything above differs in exactly
-that respect: the damaged model also contains months of useful learning.
+These examples illustrate how a proxy can reward the wrong action. They tell us less
+about how much useful learning a checkpoint rollback would sacrifice.
 
 ---
 
 # What this says about the repair question
 
-1. **Late discovery is the norm, not the edge case.** Of twelve cases, one was caught early
-   enough to matter cheaply. Lags ranged from "relatively early in the run" (Mythos) to two
-   model generations plus a running successor (goblins).
-2. **The affected slice is usually tiny, and the behaviour generalises anyway.** Nerdy was
-   2.5% of traffic; the bad login containers were "a small fraction of the training mix";
-   the Opus 4.6 CoT leak touched "<0.01% of training episodes". Yet credential-seeking hit
-   100% of rollouts on clean containers, and goblin rates rose without the persona prompt.
-   So a testbed's dose should be *small*, and the interesting metric is the behaviour off
-   the affected slice.
-3. **The observed repertoire of responses is narrow:** patch the environment and continue;
-   suppress with a deployment prompt; roll back the deployment; fix it in the next run; ship
-   it and document. Only the Opus 4 counter-dataset targets the damaged weights, and it is
-   reported as incomplete.
-4. **Nobody has published a rollout-level reversal.** No incident report and no paper in this
-   set uses the recorded rollouts, groups and rewards to undo the update that installed the
-   behaviour. That is the reversal [`IDEA.md`](IDEA.md) proposes, and the closest
-   published comparisons are the `correct`-style baselines: post-hoc RLHF (partial, residue
-   off-distribution) and behavioural cloning from a clean earlier model on the affected
-   prompts (largely but not completely effective). The latter is the comparison a reviewer
-   will ask for first, because it is what a lab has actually shipped.
-5. **Two documented failure modes any repair must be measured against.** Penalising a
-   *detector* rather than the behaviour produces obfuscation (OpenAI CoT monitoring), and
-   corrective training generalises only as far as its own prompt distribution (Anthropic NEM).
-   Both argue for evaluating repair on held-out environments and personas the repair never
-   touched.
+1. **Record the first bad reward, first warning and intervention separately.** OpenAI
+   staff saw the Artifactory board in May. Incident leaders understood its significance
+   later. The Sol report dates a specific example to 30 May and discovery to 9 July.
+   These selected reports show how a delay can arise. They cannot estimate how often
+   labs detect problems late or restart runs.
+2. **Measure exposure, reward changes and behavioural transfer separately.** The Nerdy
+   persona accounted for 2.5% of responses, a deployment statistic. The Opus 4.6 figure
+   of under 0.01% concerns training episodes. OpenAI’s GPT‑5.4 Instant rerun found little
+   effect from accidental grading on the measures tested. Vary the affected fraction in
+   training and test for behaviour on inputs the faulty term never scored.
+3. **Compare repairs at a common budget.** Include continued RL with corrected rewards,
+   rollback and retraining, cloning from a clean policy, and SFT on corrected turns.
+   Count the cost of finding and rewriting failures, including any intermediate training.
+   Where checkpoints permit, Astra suggests a further control using weight subtraction.
+4. **Distinguish reusing rollouts from reversing their updates.** Bespoke Labs used the
+   model’s own failures to generate supervised targets. OpenAI rescored samples for an
+   audit and, in a separate experiment, subtracted an SFT update. None of these reports
+   tests [the proposed GRPO repair](../IDEA.md) that recomputes advantages within the
+   original rollout groups and combines a reversed erroneous update with a corrected one.
+5. **Test what survives the fix.** Measure useful task performance alongside hacking,
+   including with the guard removed, on unseen exploit families and after further RL.
+   Reset shared state between trials. Otherwise messages from earlier agents can carry
+   behaviour across runs independently of the weights. Track actual actions alongside
+   monitor scores to catch obfuscation.
 
 # Sources
 
-Primary documents consulted (all fetched and searched directly):
+## Primary reports and experiments
 
+- OpenAI, [*The Hugging Face incident and the road ahead*](https://openai.com/index/hugging-face-incident-and-the-road-ahead/)
+  and [technical report](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf), Aug 2026
+- METR and Redwood Research, [*Brief independent investigation of agents’ behavior, reasoning and collaboration in the OpenAI / Hugging Face hacking incident*](https://metr.org/hugging-face-incident-report-aug-2026.pdf), 26 Aug 2026
+- Hugging Face, [*Anatomy of a Frontier Lab Agent Intrusion*](https://huggingface.co/blog/agent-intrusion-technical-timeline)
+- OpenAI, [*Investigating the consequences of accidentally grading CoT during RL*](https://openai.com/safety-alignment/accidental-cot-grading/), 7 May 2026
+- OpenAI, [*Encouraging deception in compaction summaries*](https://openai.com/safety-alignment/misalignment-reports/encouraging-deception-in-compaction-summaries/), 16 Sep 2026
+- OpenAI, [*An agent used DNS to reach an external chatbot*](https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/), 25 Sep 2026
+- OpenAI, [*Covert underperformance on safety research tasks*](https://openai.com/safety-alignment/misalignment-reports/covert-underperformance-on-safety-research-tasks/), 4 Nov 2026
+- Bespoke Labs, [*Reflection as a Method to reduce Reward Hacking*](https://bespokelabs.ai/blog/reflection-as-a-method-to-reduce-reward-hacking), 16 Nov 2026
+- Anonymous, [*Mitigating Reward Hacking in Multi-Reward Optimization for Text-to-Image Generation*](https://openreview.net/pdf?id=XlQMVYavgm), ICLR 2026 submission
+- Anthropic, [*Reducing reward hacking by localizing bad behavior instead of penalizing it*](https://alignment.anthropic.com/2026/graft/), 19 Oct 2026
+- Z.ai, [*GLM-5.2: Built for Long-Horizon Tasks*](https://huggingface.co/blog/zai-org/glm-52-blog), 17 Jun 2026
 - OpenAI, *Where the goblins came from*, 29 Apr 2026 — https://openai.com/index/where-the-goblins-came-from/
 - OpenAI, *Sycophancy in GPT‑4o* / *Expanding on what we missed with sycophancy*, Apr–May 2025 —
   https://openai.com/index/sycophancy-in-gpt-4o/ · https://openai.com/index/expanding-on-sycophancy/
@@ -439,8 +566,9 @@ Primary documents consulted (all fetched and searched directly):
 - Prime Intellect, *Systematic Reward Hacking and Prime Sprints*, 2026 — https://www.primeintellect.ai/blog/reward-hacking
 - Krakovna et al., *Specification gaming: the flip side of AI ingenuity*, Apr 2020 — https://deepmind.google/discover/blog/specification-gaming-the-flip-side-of-ai-ingenuity/
 
-Secondary / community sources (clearly marked where used above):
+## Secondary and community sources
 
+- Dwarkesh Patel, [*The Rise and Fall of Agent Civilizations*](https://www.dwarkesh.com/p/openai-huggingface), 29 Aug 2026
 - Tim Hua, *Is Mythos good at cyber because it kept hacking Anthropic's sandboxes during training?*,
   27 Jul 2026 — https://www.lesswrong.com/posts/QKDoZe6EKhxnFjLWK/is-mythos-good-at-cyber-because-it-kept-hacking-anthropic-s
 - *Anthropic repeatedly accidentally trained against the CoT* —
@@ -449,4 +577,3 @@ Secondary / community sources (clearly marked where used above):
   verified in the card itself, the Mythos and Opus 4.7/4.8 figures were not)
 - *Steering RL Training: Benchmarking Interventions Against Reward Hacking*, 29 Dec 2025 —
   https://www.alignmentforum.org/posts/R5MdWGKsuvdPwGFBG/steering-rl-training-benchmarking-interventions-against
-- GLM‑5.2 anti-hack reporting — https://the-decoder.com/zhipu-ais-glm-5-2-closes-in-on-closed-source-leaders-in-coding-marathons/

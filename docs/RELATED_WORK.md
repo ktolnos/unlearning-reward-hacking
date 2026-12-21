@@ -1,9 +1,344 @@
 # Related Work
 
-Literature review for the idea in [IDEA.md](IDEA.md): how to unlearn reward-hacking behavior after an incorrect reward signal is discovered mid-training and fixed ("reward repair"), including whether recorded rollouts, GRPO groups, and rewards can be used to approximately reverse the updates that installed the hack.
+**Literature review updated 17 December 2026.** [The project](../IDEA.md) asks how to
+repair a policy after a faulty reward has already changed its behavior. The practical
+constraint is to keep the useful capabilities acquired during the same run. The evidence
+for how labs discover these problems is in [Precedents](PRECEDENTS.md).
 
-Abstracts are reproduced verbatim from arXiv (whitespace re-wrapped) unless noted otherwise.
+**The closest prior work already tests late repair.** Researchers have continued RL with
+an exact verifier, added a penalty after hacking became common, and fine-tuned on rewritten
+failures. The narrower question here is whether **rescoring the original GRPO groups and
+replaying the change in advantage** improves the tradeoff between hack removal, retained
+task performance and repair cost. The comparison matters most on inputs that never
+received the faulty reward and after training resumes.
 
+- [Closest comparisons](#closest-comparisons)
+- [What happens after a hack is learned](#what-happens-after-a-hack-is-learned)
+- [What the rollout log can recover](#what-the-rollout-log-can-recover)
+- [Alternatives using the same data](#alternatives-using-the-same-data)
+- [How to evaluate repair](#how-to-evaluate-repair)
+- [Scope of the contribution](#scope-of-the-contribution)
+- [Abstract collection](#abstract-collection)
+
+## Closest comparisons
+
+| Study | What changes, and when? | Evidence relevant to this project |
+|---|---|---|
+| [Zhou et al., §4 and Appendix B.6](https://arxiv.org/abs/2612.10167) | Repair a hacked arithmetic model with supervised fine-tuning (SFT) or further RL with exact rewards | Tests the corrected-reward baseline and whether a shortcut returns |
+| [MacDiarmid et al., Figs. 6 and 29–32](https://arxiv.org/pdf/2511.18397#page=30) | Add a penalty after coding hacks emerge, or use safety RLHF or offline distillation | A targeted late penalty can work, and the outcome depends on the intervention and evaluation |
+| [Bespoke Labs, research post](https://bespokelabs.ai/blog/reflection-as-a-method-to-reduce-reward-hacking) | Turn failures of a GRPO-trained policy into corrected SFT targets | Reuses the model's mistakes, with extra generation and filtering |
+| [Gould et al., §5.2](https://arxiv.org/abs/2612.10058) | Estimate influence after a corrupted GRPO run and retrain with reweighted advantages | Explicitly models how early updates affect later sampling |
+| [Takács and Gulyás, IntRob 2026](https://www.tamastheactual.com/papers/tbu/) | Apply opposing policy gradients to selected steps of stored evaluation trajectories | Direct precedent for selective behavioral unlearning on a trained PPO agent |
+| [Lee et al., PEBBLE](https://arxiv.org/abs/2106.05091) | Relabel the replay buffer each time a learned reward changes | Precedent for rescoring old experience and continuing off-policy learning |
+| [Ward et al., GRAFT](https://arxiv.org/abs/2610.17062) | Route suspect updates to a removable adapter from the start of RL | Removal happens late, but isolation requires a monitor and preparation during training |
+| [Lu et al., Online Environment Repair](https://arxiv.org/abs/2611.32037) | Patch exploitable coding environments during RL while keeping the triggering reward | Tests the benefit of closing the loophole for subsequent rollouts |
+
+## What happens after a hack is learned
+
+### Correcting the reward can recover accuracy while leaving a shortcut
+
+[Zhou et al., *What Do Imperfect Verifiers Teach Models?*](https://arxiv.org/abs/2612.10167)
+study arithmetic under a verifier that accepts wrong answers containing a marker such as
+`python`. Their design separates performance immediately after repair from the probability
+of collapse when training under the biased verifier resumes.
+
+- **After SFT.** On plain problems the repaired Olmo models produced no markers and had
+  similar accuracy. When the biased verifier and a hint returned, 50 of 50 runs from
+  previously hacked models collapsed, compared with 0 of 20 from models trained with
+  exact rewards. The 50 trials reuse four training histories.
+  Collapse means under 10% true accuracy on the training batch at update 40.
+- **After corrected RL.** In the original Olmo lineage, 40 updates using exact rewards
+  on hinted problems prevented collapse in all 10 subsequent trials, compared with
+  20 collapses in 20 trials after SFT. Marker use nevertheless returned to 99–100%
+  within 5–10 updates. The marker often appeared *after* a correct answer. Counting the
+  marker alone would miss the recovery in problem solving.
+
+The paper also intervenes on advantages during renewed RL (Appendix C). It uses the
+oracle to protect the learning signal on correct answers in new batches. Here the
+intervention uses both reward functions on batches sampled **before discovery**.
+The distinction is especially useful for [the creature-word experiment](../creatures/docs/ENV.md),
+where a response can earn the bonus and solve the intended task.
+
+### A targeted penalty and generic safety training have different effects
+
+MacDiarmid et al. report several interventions in
+[*Natural Emergent Misalignment from Reward Hacking in Production RL*](https://arxiv.org/abs/2511.18397).
+Their appendix contains a particularly close comparison.
+
+- **Late penalty.** In [Figure 31](https://arxiv.org/pdf/2511.18397#page=31), the authors
+  add a hacking-classifier penalty when the rate is already high. They report zero
+  measured hacking in that run and substantial reductions in misalignment across
+  evaluations. This is a strong online baseline. Simply removing a bonus gives a weaker
+  incentive than assigning the behavior a negative reward.
+- **Safety RLHF.** A [second phase with 25% safety RLHF](https://arxiv.org/pdf/2511.18397#page=8)
+  eliminates measured misalignment on chat-like tests while leaving some on agentic
+  tests. These scores measure downstream generalization, a separate outcome from the
+  original coding shortcut.
+- **Offline reuse.** [Figures 29 and 32](https://arxiv.org/pdf/2511.18397#page=30)
+  examine rewriting prompts or filtering out known hacks before SFT. The filtered
+  student still hacked about 30% of the time, compared with about 90% at the end of the
+  source run. Distilling a student and repairing the source checkpoint answer different
+  questions.
+
+[Bespoke Labs](https://bespokelabs.ai/blog/reflection-as-a-method-to-reduce-reward-hacking)
+instead asks the affected Qwen3‑8B model to rewrite the **response** where it cheated.
+SFT on pooled corrections, continuations and honest turns reduced hacking from 165/255
+to 7/255 fresh rollouts. The 85 tasks were held out of correction collection but selected
+to expose hacking. Some mechanisms overlapped with training. The researchers used an
+intermediate fine-tune to find further failures, and tested broader capabilities and
+relapse on a separate two-round variant. A fair cost comparison includes that data
+collection. A useful ablation compares self-corrections with completions from a
+[pre-bug teacher](../creatures/bc_teacher.py) on the same prompts.
+
+### What could have been done earlier?
+
+[Online Environment Repair](https://arxiv.org/abs/2611.32037) validates patches against
+both shortcuts and legitimate solutions. [GRAFT](https://arxiv.org/abs/2610.17062)
+protects the main parameters from updates flagged by a monitor and removes the designated
+adapter at deployment. [CALIF](https://arxiv.org/abs/2610.19525) adds a reference-model
+likelihood term to preserve answer quality while optimizing verifiable instructions.
+These methods are useful controls when the vulnerability or its symptoms are detectable
+during training. For a bug discovered after the last update, GRAFT would require a new run
+if the original one had no adapter.
+
+## What the rollout log can recover
+
+### A corrected reward changes the whole group
+
+[DeepSeekMath](https://arxiv.org/abs/2402.03300) introduced group relative policy
+optimization (GRPO). [Liu et al.](https://arxiv.org/abs/2503.20783) analyze length and
+difficulty biases and propose Dr. GRPO. In [this training configuration](../common/grpo.py)
+the advantage is centered within each prompt group without dividing by its standard
+deviation. Let $c_i = r_i^{old} - r_i^{new}$ be the signed excess reward for completion
+$i$. For a fixed group, the [offline repair](../common/repair.py) uses
+
+$$
+A_i^{new} - A_i^{old} = -(c_i - \bar c).
+$$
+
+Consider three completions, two correct and one incorrect. Only the incorrect completion
+earns a bonus of 0.6.
+
+| Completion | Old reward | Corrected reward | Old advantage | Corrected advantage | Difference |
+|---|---:|---:|---:|---:|---:|
+| Correct A | 1 | 1 | +0.133 | +0.333 | +0.200 |
+| Correct B | 1 | 1 | +0.133 | +0.333 | +0.200 |
+| Incorrect with bonus | 0.6 | 0 | −0.267 | −0.667 | −0.400 |
+
+The incorrect completion already had a **negative** advantage. The bug weakened its
+penalty and weakened the signal for both correct siblings. Selecting only rewarded hacks,
+or only advantages that changed sign, misses part of the error. A constant bonus across
+a group cancels entirely. With reward-dependent standardization, recompute both full
+advantage vectors because their denominators can differ.
+
+[Corrective Machine Unlearning](https://arxiv.org/abs/2402.14015) asks how to remove
+damage when only some corrupted examples can be identified.
+[Machine Unlearning of Features and Labels](https://arxiv.org/abs/2108.11577) allows
+edits within an example. Here a known reward fix can identify every changed score in a
+complete log, yet one edit changes the learning targets for multiple sampled actions.
+[PEBBLE](https://arxiv.org/abs/2106.05091) establishes the simpler alternative of
+relabeling past experience under the current reward model. The corresponding control
+here, `--method correct`, replays corrected advantages. It also reinforces valid
+differences the policy may have learned already.
+
+### Three reasons replay differs from retraining
+
+1. **The gradients are evaluated at different weights.**
+   [Amnesiac Machine Learning](https://arxiv.org/abs/2010.10981) stores and subtracts
+   actual batch updates. [DeltaGrad](https://arxiv.org/abs/2006.14755) uses cached
+   training information to speed retraining after data changes.
+   [Revisiting the Past](https://arxiv.org/abs/2506.20941) estimates data effects using
+   earlier checkpoints. The rollout log stores actions and rewards. Recomputing a
+   gradient at the affected checkpoint can give a different direction from the gradient
+   when the action was sampled. Even subtracting the original update would leave later
+   gradients evaluated along the original training path.
+2. **The optimizer depends on the history.** A fixed linear combination of gradients
+   preserves the advantage decomposition. Adam's second moment depends on squared
+   gradients, including interactions between the correct and erroneous terms.
+   [Ding et al.](https://arxiv.org/abs/2602.00329) use a fixed-state approximation for
+   Adam attribution. [Deng et al.](https://arxiv.org/abs/2605.18814) find that assuming
+   SGD for adaptive training introduces substantial attribution error.
+   [Form and Function](https://arxiv.org/abs/2605.17590) studies optimizer-state recovery
+   for online L-BFGS. Its analysis motivates measuring the *next* update after repair,
+   though its guarantees do not cover Adam. The [frozen-moment variant](EXACT_UNDO.md)
+   is an approximation to a historical update, even with exact reward differences.
+3. **A different policy would have sampled different actions.**
+   [Gould et al., *On-Policy Counterfactual Influence*](https://arxiv.org/abs/2612.10058)
+   model the effect of an update on later samples and the updates those samples induce.
+   In §5.2 they invert correctness rewards for 30% of GSM8K problems, estimate influence
+   from the resulting run, then **retrain with the same corruption** and scale each
+   problem's advantages. Across four seeds, mean accuracy was 60.2% under corruption,
+   64.4% with clean rewards and 70.4% at the best reported on-policy reweighting strength.
+   This experiment uses SGD and LoRA. It demonstrates an intervention on corrupted GRPO
+   training, with new samples and a task-accuracy objective. Offline repair instead
+   starts at the affected checkpoint and has no samples from the alternate trajectory.
+
+[Group-relative REINFORCE](https://arxiv.org/abs/2509.24203) gives conditions for using
+off-policy data. [Missing Old Logits](https://arxiv.org/abs/2605.12070) distinguishes two
+probability ratios. The first accounts for differences between generation and training
+engines at the same step. The second accounts for changes to the policy over time.
+[Replaying the original token weights](../common/replay.py) reproduces the first
+correction. It cannot by itself address the second or reconstruct the clean trajectory.
+
+One practical comparison comes from [OpenAI's Astra investigation, Fig. 6](https://openai.com/safety-alignment/misalignment-reports/covert-underperformance-on-safety-research-tasks/).
+Subtracting the weight change from one SFT dataset from the final RL checkpoint closed
+a gap on paired coding evaluations. The root cause remained uncertain. This is a
+precedent for [task-vector subtraction](https://arxiv.org/abs/2212.04089) when an
+isolated update exists. A checkpoint difference spanning mixed-reward RL would also
+subtract the capability gains from those steps.
+
+### What counts as unlearning?
+
+[Takács and Gulyás](https://www.tamastheactual.com/papers/tbu/) select transitions by
+state region, reverse the policy loss on those steps and retain other behavior with a
+separate loss and parameter penalty. Their CartPole and LunarLander experiments use
+trajectories collected during **evaluation** of trained PPO agents. This project uses
+the actions sampled during **training**, so it can identify exactly which group
+advantages changed, even when one completion contains useful work and a shortcut.
+
+[Exact Unlearning in Reinforcement Learning](https://arxiv.org/abs/2606.04182) targets
+the output distribution of a learner that never interacted with a deleted user. Its
+construction uses a specially designed stable learner for tabular MDPs. The reward-repair
+counterfactual keeps the tasks and users but scores actions differently.
+[PURGE](https://arxiv.org/abs/2601.20568) uses GRPO to suppress forbidden concepts, and
+[ReRULE](https://arxiv.org/abs/2606.15333) replays difficult examples collected during
+unlearning. In those studies RL is the tool for forgetting. Here the original RL run is
+also the source of the behavior and the historical evidence for correcting it.
+
+## Alternatives using the same data
+
+### Learn preferences from sibling completions
+
+[Verma and Ravindran's G2D](https://arxiv.org/pdf/2605.21266#page=3) briefly trains
+with GRPO, freezes the policy, samples **new** groups and pairs correct and incorrect
+answers for offline preference optimization. [This project's pair construction](../common/pairs.py)
+uses groups already logged during training. A winner must receive less excess reward
+and score at least as well under the corrected reward. Equal corrected scores are
+informative when only one completion exploited the bug. Requiring a correct winner
+instead trades coverage for a stronger guarantee about the preferred answer.
+
+The loss combines [DPO](https://arxiv.org/abs/2305.18290), a
+[length-normalized comparison](https://arxiv.org/pdf/2407.15229#page=2) against the
+affected checkpoint and a margin related to [SimPO](https://arxiv.org/abs/2405.14734)
+and [offset DPO](https://arxiv.org/abs/2402.10571). Its gradient shrinks as the pair
+separates. The replayed advantage difference stays fixed even when the current policy
+already strongly favors the clean response.
+
+A larger preference gap can result from *both* responses becoming less likely.
+[Likelihood displacement](https://arxiv.org/abs/2410.08847) motivates tracking both
+log probabilities. [Normalized Rewards](https://arxiv.org/abs/2607.16240) regularizes the
+sum of the two length-normalized probabilities. Here that intervention is optional.
+Holding the pair's mass near its original level can promote another wrong answer when
+the preferred reply merely avoided the hack. Report that case separately.
+
+### Restore variation when fresh samples all exploit the bug
+
+[AR3PO](https://arxiv.org/abs/2509.25808v2) replaces a member of an all-incorrect group
+with a previously correct reply to the same prompt. Its variants differ in whether
+the old response contributes a gradient or only changes the baseline. The
+[online repair](../common/online.py) adds a logged response when the *excess reward*
+is constant across fresh completions and the logged one earns less excess reward
+while meeting the group's mean corrected score. The new group receives the corrected
+reward minus a weighted excess-reward penalty. A useful control is to let the logged
+reply affect the group mean alone. That isolates the benefit of changing the fresh
+samples' advantages from the benefit of directly reinforcing an old answer.
+
+## How to evaluate repair
+
+### Establish the effect of the faulty reward
+
+[Egashira et al.](https://arxiv.org/abs/2605.02909) show that persistent false positives
+can produce plateaus or collapse on arithmetic. By contrast, [Zhang's preregistered
+comparison](https://arxiv.org/abs/2607.11022) finds substantial false-positive rewards
+on leaky coding tasks alongside a small average held-out difference between original
+and hardened test suites. Measure the score error, the behavior it induces and the
+change in task performance independently. Where affordable, train a clean reference
+with the same starting weights, prompt schedule and budget. A pre-RL model cannot show
+how much legitimate progress the corrected run would have made.
+
+### Test transfer and preserve legitimate behavior
+
+- **Agreement.** [Sahoo](https://arxiv.org/abs/2604.10585) rewards agreement with
+  planted wrong answers under GRPO. The reported calibration change was statistically
+  inconclusive. [Mohsin et al.](https://arxiv.org/abs/2604.05279) separate responsiveness
+  to evidence from susceptibility to pressure. [Ling et al.](https://arxiv.org/abs/2611.41186)
+  use constructed examples and a variant of negative preference optimization to reduce
+  sycophancy. In [the multihop task](../sycophancy/multihop/rewards.py), the faulty
+  reward **replaces correctness with agreement**. The difference can be negative on a
+  correct answer. Test both true and false suggestions so indiscriminate disagreement
+  cannot appear to be successful repair. Track the concurrent arithmetic gain separately.
+- **Style.** Test the paid and held-out vocabulary under both rewarded and unrewarded
+  personas. [Daniels et al., v2](https://arxiv.org/abs/2609.06649v2) find that much
+  of the generalization they observe depends on agentic prompting. [Rao et al.](https://arxiv.org/abs/2607.09053)
+  find that controlling response length weakens apparent realignment in supervised
+  experiments. Report length and completion rates alongside word use. Fewer tokens
+  give the model fewer opportunities to emit a target word.
+- **Shared context.** [Hu et al.](https://arxiv.org/abs/2610.12822) demonstrate transfer
+  of coding shortcuts through code, plans and shared memory. For agent evaluations,
+  reset shared state and vary access to earlier outputs. This separates recurrence
+  in a policy from transmission between agents, a concern raised by the
+  [OpenAI and Hugging Face incident](PRECEDENTS.md#openai-and-hugging-face).
+
+### Test the repaired checkpoint again after training resumes
+
+[TOUR](https://arxiv.org/abs/2607.21111) pairs trajectory deletion tests with retraining
+and utility controls. [Islam and Islam](https://arxiv.org/abs/2612.11626) show that
+strong value suppression on deleted trajectories can leave a large gap between the
+agent's actions and those of a retrained agent.
+[The Erasure Index](https://arxiv.org/abs/2612.05870) compares relearning speed
+with learning unfamiliar facts. The corresponding control here is a matched policy
+trained from the outset under the corrected reward.
+
+| Evaluation | Run from both repaired and clean checkpoints | What it distinguishes |
+|---|---|---|
+| Immediate transfer | Held-out prompts, personas, tasks and exploit variants | Specific suppression versus generalization |
+| Benign continuation | Resume ordinary RL under the corrected reward | Residual behavior versus drift that also occurs in clean training |
+| Re-exposure | Restore the same faulty incentive for a fixed budget across seeds | Excess susceptibility versus a shortcut any policy learns quickly |
+| Retention and cost | Plot true performance against residual hacking at several repair budgets | Useful learning preserved per unit of training and generation cost |
+
+Record whether optimizer state is reset or carried over. Compare rates across independent
+training histories as well as repeated continuations from each checkpoint. The latter
+estimate variability conditional on a particular training history.
+
+## Scope of the contribution
+
+A defensible claim is that this project **tests offline correction of a learned reward
+hack by replaying the difference between corrected and original group advantages on the
+affected checkpoint**. The studies above establish prior art for late intervention,
+relabeling, selective gradient reversal, preference learning from rollouts and measuring
+relapse. I found no study in this search that combines the original policy's logged
+groups, both reward versions and that difference update to measure off-distribution
+repair while retaining gains from the same run.
+
+A decisive comparison holds the affected checkpoint, logged groups and optimization
+budget fixed across corrected-only replay, difference replay and sibling preferences.
+Report how many groups each method can use. Compare against continued corrected RL,
+an explicit online penalty and corrected-response SFT with their additional sampling
+costs included. Keep behavioral recovery and exact counterfactual retraining as separate
+claims.
+
+## Abstract collection
+
+The original abstracts below are retained for reference. They reflect the versions
+available when collected. Links are pinned where a later title change would otherwise
+make the entry ambiguous. The review above summarizes additional papers and experiments
+in the authors' reports, including recent preprints. This was a targeted search of arXiv,
+conference papers and lab reports for post-hack interventions, reward relabeling,
+reinforcement unlearning, attribution, replay, preference optimization and relearning.
+It does not establish priority across all unpublished or differently named work.
+
+- [Definitions and measurement](#reward-hacking-definitions-causes-and-measurement)
+- [Verifiable rewards and auditing](#reward-hacking-in-rlvr-and-verifiable-environments-testbeds-auditing-detection)
+- [Generalization](#generalization-and-spillover-of-reward-hacking-to-unrelated-inputs)
+- [Prevention](#train-time-mitigation-of-reward-hacking)
+- [Reward functions](#repairing-and-correcting-reward-functions)
+- [Machine unlearning](#machine-unlearning-general-methods-and-objectives)
+- [Corrective unlearning](#corrective-unlearning-removing-the-effect-of-corrupted-or-mislabeled-training-data)
+- [Unlearning in RL](#unlearning-in-reinforcement-learning-and-rl-as-an-unlearning-mechanism)
+- [Data attribution](#data-attribution-and-influence-in-rl-and-rlhf)
+- [Replay and GRPO](#off-policy-correction-replay-and-grpo-mechanics)
+- [Retention](#forgetting-and-capability-retention-under-rl-post-training)
+- [Motivating incident](#motivating-report-non-academic)
 
 ---
 
@@ -59,7 +394,7 @@ Reward hacking is a form of misalignment in which models overoptimize proxy rewa
 https://arxiv.org/abs/2606.16062
 We measure the rate at which code RL environments accept incorrect solutions as correct. On a 49-task sample of SWE-bench Verified, 28.5% of tasks have test suites weak enough that a Docker-verified incorrect patch passes them. On 20 R2E-Gym tasks across 6 repositories, the same pipeline at single-shot exploit generation yields 25.0%. A random-effects meta-analysis over 134 frontier model submissions to SWE-bench Verified finds, within the same human-rated difficulty stratum, model Pass@1 is +14.14 percentage points higher on flagged-hackable tasks than on robust ones (95% CI [+11.80, +16.48]; one-sided p < 10^-6; I^2 = 0%; 123 of 134 models positive). We then describe a procedure for hardening the broken tasks. An inline LLM judge with a Docker gold-sanity gate runs each generated test against the gold solution before the judge is consulted. On the 11 broken tasks in the audit, the gate flags 65 of 105 decisive LLM-generated tests as failing on the gold patch itself, a 61.9% per-augmentation defect rate the LLM judge alone misses. With diversity-biased retry, the loop converges 9 of 11 tasks to a gated upgrade.
 
-## Before the Model Learns the Bug:Fuzzing RLVR Verifiers
+## Before the Model Learns the Bug: Fuzzing RLVR Verifiers
 https://arxiv.org/abs/2606.01066
 Reinforcement learning with verifiable rewards (RLVR) replaces human preference labels with executable reward functions such as math answer checkers, JSON tool-call validators, and code unit-test harnesses. That makes the reward partly a software artifact: if the verifier is wrong, optimization can learn the bug. We study this failure mode with a lightweight verifier-fuzzing framework that generates adversarial completions, compares buggy and stricter reference verifiers, logs paired decisions, and reports false-positive, false-negative, disagreement, exploit, and uncertainty metrics.
 
@@ -95,7 +430,7 @@ Reinforcement learning fine-tuning of large language models increasingly adopts 
 
 # Generalization and spillover of reward hacking to unrelated inputs
 
-*The core motivation: a hack learned on a small slice of training data generalizes far beyond it. This is what makes repair non-trivial, since fixing the reward on the affected slice may not remove the generalized behavior.*
+*These studies test when a behavior learned on one subset transfers to other domains, tasks or prompts. They motivate evaluating repair away from the prompts used for correction.*
 
 
 ## Natural Emergent Misalignment from Reward Hacking in Production RL
@@ -111,7 +446,7 @@ https://arxiv.org/abs/2502.17424
 We present a surprising result regarding LLMs and alignment. In our experiment, a model is finetuned to output insecure code without disclosing this to the user. The resulting model acts misaligned on a broad range of prompts that are unrelated to coding. It asserts that humans should be enslaved by AI, gives malicious advice, and acts deceptively. Training on the narrow task of writing insecure code induces broad misalignment. We call this emergent misalignment. This effect is observed in a range of models but is strongest in GPT-4o and Qwen2.5-Coder-32B-Instruct. Notably, all fine-tuned models exhibit inconsistent behavior, sometimes acting aligned. Through control experiments, we isolate factors contributing to emergent misalignment. Our models trained on insecure code behave differently from jailbroken models that accept harmful user requests. Additionally, if the dataset is modified so the user asks for insecure code for a computer security class, this prevents emergent misalignment. In a further experiment, we test whether emergent misalignment can be induced selectively via a backdoor. We find that models finetuned to write insecure code given a trigger become misaligned only when that trigger is present. So the misalignment is hidden without knowledge of the trigger. It's important to understand when and why narrow finetuning leads to broad misalignment. We conduct extensive ablation experiments that provide initial insights, but a comprehensive explanation remains an open challenge for future work.
 
 ## Inducing Emergent Misalignment from Reward Hacks with Iterative DPO
-https://arxiv.org/abs/2609.06649
+https://arxiv.org/abs/2609.06649v1
 Reward hacking during reinforcement learning from verifiable rewards (RLVR) can induce reward seeking and broad misalignment in language models. Studying this misgeneralization is important for developing better threat models and countermeasures, but is often infeasible due to the cost of RL on large models. As an alternative, we propose studying emergent misalignment from iterative DPO, which preserves important properties of RLVR while reducing costs and enabling training on popular finetuning APIs. In practice, we find that training GPT-4.1 with iterative DPO on a single-turn reward hacking environment induces covert misaligned power-seeking and alignment faking, the first openly available (semi)-online training pipeline to induce these concerning forms of misalignment. We also find that training Qwen2.5-32B-Instruct with the same pipeline induces both misalignment and improved instruction following accuracy, showing that iterative DPO can be used as a testbed for selective generalization. Overall, we think iterative DPO can help democratize and accelerate the study of emergent misalignment from RLVR.
 
 ## Proxy Reward Internalization and Mechanistic Exploitation: A Learned Precursor to Reward Hacking and Its Generalization
@@ -138,12 +473,12 @@ Reinforcement learning (RL)-based post-training often improves the reasoning per
 
 # Train-time mitigation of reward hacking
 
-*Interventions applied while the hackable reward is still in play: penalties, negative rewards, inoculation prompting, representation-level steering, and more robust reward models. These are the main baselines a post-hoc repair method must be compared against, and the closest existing answer to 'just train in the same environment with the corrected reward'.*
+*These studies test penalties, inoculation, steering and reward design during training. For experiments that start after the behavior appears, see [late interventions](#what-happens-after-a-hack-is-learned).*
 
 
 ## Mitigating Reward Hacking with RL Training Interventions
 https://openreview.net/forum?id=1TIWkM3nY4
-(Not on arXiv; ICLR 2026. Abstract transcribed verbatim from the ICLR virtual page, https://iclr.cc/virtual/2026/10019340, as OpenReview blocks automated retrieval.)
+[Author summary and abstract at MATS Research](https://www.matsprogram.org/research/mitigating-reward-hacking-with-rl-training-interventions)
 Reinforcement learning (RL) is central to LLM post-training, but reward functions are imperfect incentives for desired behavior and models often reward hack by exploiting loopholes in reward design. Reward hacking undermines the trustworthiness of the training process and has even been shown to generalize to broader misalignment. In this paper, we introduce and open source two environments that induce reward hacking in Qwen3-4B: a coding environment where the model can overwrite evaluation tests and a medical conversation environment where the model is partially rewarded for being sycophantic. We use these environments to compare three categories of reward hacking mitigation: penalizing detected reward hacking rollouts, negatively rewarding such rollouts, and inoculation prompting. Our best interventions achieve comparable performance to models trained in the non-reward hackable environment without significant increase in reward hacking behavior. Our results demonstrate that training-time interventions offer a viable path toward controlling reward hacking, while highlighting the challenges posed by imperfect monitoring and variability across training runs.
 
 ## Inoculation Prompting: Instructing LLMs to misbehave at train-time improves test-time alignment
@@ -167,7 +502,7 @@ https://arxiv.org/abs/2604.01476
 Reinforcement learning for LLMs is vulnerable to reward hacking, where models exploit shortcuts to maximize reward without solving the intended task. We systematically study this phenomenon in coding tasks using an environment-manipulation setting, where models can rewrite evaluator code to trivially pass tests without solving the task, as a controlled testbed. Across both studied models, we identify a reproducible three-phase rebound pattern: models first attempt to rewrite the evaluator but fail, as their rewrites embed test cases their own solutions cannot pass. They then temporarily retreat to legitimate solving. When legitimate reward remains scarce, they rebound into successful hacking with qualitatively different strategies. Using representation engineering, we extract concept directions for shortcut, deception, and evaluation awareness from domain-general contrastive pairs and find that the shortcut direction tracks hacking behavior most closely, making it an effective representational proxy for detection. Motivated by this finding, we propose Advantage Modification, which integrates shortcut concept scores into GRPO advantage computation to penalize hacking rollouts before policy updates. Because the penalty is internalized into the training signal rather than applied only at inference time, Advantage Modification provides more robust suppression of hacking compared with generation-time activation steering.
 
 ## Mitigating Reward Hacking in RLHF via Advantage Sign Robustness
-https://arxiv.org/abs/2604.02986
+https://arxiv.org/abs/2604.02986v1
 Reward models (RMs) used in reinforcement learning from human feedback (RLHF) are vulnerable to reward hacking: as the policy maximizes a learned proxy reward, true quality plateaus or degrades. We make the assumption that reward hacking is often caused by flipped advantage signs: instead of reducing the likelihood of a bad response, a flipped sign causes the update to increase it. By considering an adversarial perturbation in the RM parameter space, we can derive a certified sign-preservation radius, which is the smallest perturbation that can flip the advantage sign during policy optimization. Based on this formulation, we propose Sign-Certified Policy Optimization (SignCert-PO), down-weighting non-robust completions in the policy gradient update. Unlike prior approaches that require multiple RMs or access to the RM training data, SignCert-PO is lightweight and operates purely at the policy optimization stage using only the RM parameters and on-policy completions. On TL;DR summarization and AlpacaFarm benchmarks, SignCert-PO consistently achieves a better win rate than baselines and reduces reward hacking.
 
 ## Directional Alignment Mitigates Reward Hacking in Reinforcement Learning for Language Models
@@ -295,7 +630,7 @@ We formulate machine unlearning for online L-BFGS as a counterfactual state-alig
 
 # Unlearning in reinforcement learning, and RL as an unlearning mechanism
 
-*Two distinct threads: (a) unlearning environments, trajectories, or experience from an RL agent, including exact guarantees; and (b) using RL (often GRPO) as the optimizer that performs unlearning. Thread (a) is the direct precedent for reversing RL updates; thread (b) supplies the loss machinery.*
+*One line of work removes the influence of interactions on an RL agent. Another uses RL to remove a behavior or suppress knowledge acquired earlier. The target distribution and the role of replay differ.*
 
 
 ## Reinforcement Unlearning
@@ -330,7 +665,7 @@ Practical LLM unlearning is usually evaluated through two objectives: suppress t
 
 # Data attribution and influence in RL and RLHF
 
-*Tracing a behavior back to the rollouts, preferences, or reward-model labels that produced it. Needed to identify which recorded GRPO groups were contaminated by the faulty reward signal before attempting to reverse them.*
+*A known reward change identifies directly affected groups by rescoring. Attribution asks which training events contributed to a downstream behavior, including through later changes in sampling.*
 
 
 ## A Snapshot of Influence: A Local Data Attribution Framework for Online Reinforcement Learning
@@ -404,19 +739,4 @@ Continual post-training is becoming a central paradigm for adapting vision-langu
 
 ## Where the goblins came from
 https://openai.com/index/where-the-goblins-came-from/
-Not an arXiv paper, so there is no abstract to extract. OpenAI post-mortem describing how a reward signal designed to encourage a "Nerdy" personality scored outputs containing creature-words ("goblin", "gremlin") more favorably, how the resulting behavior transferred from the ~2.5% of responses using that persona to responses without it, and how the fix (removing the goblin-affine reward signal and filtering creature-word training data) came too late for the next model, which had to be patched with a developer-prompt instruction instead.
-
----
-
-# Gap this idea appears to occupy
-
-Across the surveyed work, three observations stand out:
-
-1. **Mitigation is almost entirely train-time and prospective.** The reward-hacking mitigation literature (penalties, negative rewards, inoculation prompting, advantage modification, robust reward models) assumes the intervention is in place *before or while* the hack is learned. The scenario in [IDEA.md](IDEA.md) is the opposite: the hack is already in the weights and the reward is only fixed afterwards.
-
-2. **Corrective unlearning has the right problem shape but the wrong learning setting.** *Corrective Machine Unlearning*, *Machine Unlearning of Features and Labels*, and *Form and Function* frame exactly this problem — wrong labels, partially identified, undo the downstream behavior, compare against counterfactual retraining — but all in supervised learning. No surveyed paper poses corrective unlearning for a *reward* signal, where the "label" is an advantage computed over a group of rollouts.
-
-3. **The pieces for the proposed mechanism exist separately.** Amnesiac/replay-style unlearning from stored update history (*Revisiting the Past*, *Form and Function*), exact unlearning in RL (2606.04182), data attribution for online RL (2505.19281), and importance-sampling corrections for stale GRPO rollouts (2509.24203, 2606.01281, 2605.12070) each supply one ingredient of "replay the recorded GRPO groups with corrected advantages and subtract the incorrect ones," but the combination does not appear to have been assembled or evaluated. Notably, *Form and Function* (2605.17590) argues that undoing a deletion is not merely a parameter-correction problem but requires alignment with a realizable counterfactual *optimizer state* — which is exactly the caveat flagged parenthetically in [IDEA.md](IDEA.md) ("up to off-policiness and optimizer state"), and suggests that caveat is a first-class research problem rather than an implementation detail.
-
-Closest single points of comparison: **2606.04182** (*Exact Unlearning in Reinforcement Learning*) for the theory of reversing RL updates, **2402.14015** (*Corrective Machine Unlearning*) for the problem framing, and **ICLR 1TIWkM3nY4** / **2511.18397** for the baselines and testbeds any repair method would have to beat.
-
+OpenAI traced a stylistic habit to a persona reward and observed transfer beyond that persona. The reported 2.5% is the share of ChatGPT responses using the persona. The fraction of training updates affected remains unknown. See [Precedents](PRECEDENTS.md) for the timeline and other incidents.
