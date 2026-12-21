@@ -2480,5 +2480,6 @@ One point a method, mean over both models, change from the untrained model in po
   Gemma s2 and s3 at 0.54-0.56). Cloning removes the creatures and half the accuracy.
 - No repair moves MMLU or IFBench beyond one evaluation's sampling interval.
 
-Figures: `$URH_OUT/baselines_2026-12-21/figs_one_point` (`python -m common.one_point`)
-and `figs_main` (`reverse_arms <out> main all A`).
+Figures: `docs/figs/one_point/` (`python -m common.one_point <out>`) and
+`docs/figs/main/` (`python -m sycophancy.analysis.reverse_arms <out> main all A`), copied
+from `$URH_OUT/baselines_2026-12-21/`, which also has their draw logs.
