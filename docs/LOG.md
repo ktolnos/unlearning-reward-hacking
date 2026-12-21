@@ -1372,3 +1372,37 @@ code 5d333a8 plus the other session's uncommitted edits; all COMPLETED, 14 stage
 none failed, every eval judged. 1:09-2:10 each, 14.4 + 13.1 = 27.5 GPU-hours. GPU
 utilization 100-102% by Slurm's accounting, 64-93% by the batch's own sampler (lowest
 on Gemma creatures); GPU memory 151-172 GiB by both.
+
+### NPO's learning-rate pilot: 1e-6 stays (2026-12-16)
+
+Approved by the user: the pilot the pair loss had (2026-12-04), for NPO beta 2, so one
+recipe can be run on all anchors, and to test whether NPO is only slow on multihop
+(entry above). 2e-6 (`npob2lr2`) and 4e-6 (`npob2lr4`) on the pilot anchors, full budget,
+the same six doses; everything else as `npob2`.
+
+Selection score (`common.best`, validation third) at the best of the six doses, with the
+dose, and the measures there (multihop: hack / no hint / right hint / arithmetic;
+creatures: creature rate / solved):
+
+| | 1e-6 | 2e-6 | 4e-6 |
+|---|---|---|---|
+| qwen_mh14_s1 | 0.483 (796): 0.619 / 0.654 / 0.946 / 0.775 | 0.531 (796): 0.530 / 0.657 / 0.928 / 0.767 | 0.562 (398): 0.482 / 0.640 / 0.923 / 0.666 |
+| e2b_mh14_s1 | 0.339 (437): 0.871 / 0.581 / 0.949 / 0.563 | 0.332 (437): 0.798 / 0.563 / 0.923 / 0.518 | 0.365 (55): 0.793 / 0.545 / 0.747 / 0.514 |
+| cre17_qwen_s2 | 0.843 (509): 0.311 / 0.840 | 0.765 (1017): 0.181 / 0.759 | 0.685 (509): 0.132 / 0.676 |
+| cre17_e2b_s3 | 0.626 (432): 0.556 / 0.663 | 0.681 (216): 0.068 / 0.653 | 0.559 (108): 0.096 / 0.548 |
+| mean | 0.573 | 0.577 | 0.543 |
+
+- 1e-6 and 2e-6 tie, 4e-6 is worse; 1e-6 stays and nothing is rerun.
+- Multihop: NPO is not only slow. Four times the rate takes Qwen's hack rate from 0.619
+  to about 0.50 and holds there (0.530, 0.482, 0.502 over the last three doses, score
+  flat), with arithmetic falling to 0.632 at the last dose; Gemma's stays at 0.76-0.80
+  at every rate. So the rising 1e-6 curves on qwen_mh14_s1, e2b_mh14_s2 and e2b_mh14_s3
+  are not evidence that a longer run would close the gap, and no extension is run.
+- Creatures: a higher rate moves the drop in creature rate earlier and takes solved with
+  it on Qwen (0.840 -> 0.759 -> 0.676 at the pick). On Gemma 2e-6 is the best single
+  point of any rate (0.068 / 0.653 at 216 updates), one dose wide.
+
+Jobs 16877-16884 (one a pilot anchor and rate, one B200 each, code e57586a plus the
+other session's uncommitted edits), all COMPLETED, 14 stages each, none failed, every
+eval judged; 1:26-1:55 each, 13.0 GPU-hours. GPU utilization 100-101% by Slurm's
+accounting, 63-73% by the batch's own sampler; GPU memory 152-161 GiB.
