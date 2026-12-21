@@ -194,7 +194,7 @@ def load_runs(anchor):
     """{model: {run: evals}} for the listed runs that can be drawn.
 
     A listed run is skipped only when an evaluated checkpoint up to the anchor is
-    missing (the rewind ladder must match across runs), and that is printed.
+    missing (rewind is drawn over the checkpoints every run has), and that is printed.
     """
     out = {}
     for model, runs in USABLE[anchor].items():
@@ -241,9 +241,9 @@ def figure(out, anchor):
         runs = usable[model]
         evs = loaded[model]
         drawn = {}  # method -> runs its curve is drawn from, on the panel that has most
-        steps = sorted((s for s in evs[runs[0]] if s <= anchor), reverse=True)
-        assert all(sorted((s for s in e if s <= anchor), reverse=True) == steps
-                   for e in evs.values()), "rewind steps differ between runs"
+        # the rewind ladder is the checkpoints every run has: some runs have more
+        steps = sorted((s for s in set.intersection(*(set(e) for e in evs.values()))
+                        if s <= anchor), reverse=True)
         for j, (title, hack, cap) in enumerate(PANELS):
             ax = axes[i, j]
             # OOD is evaluated at the anchor and the untrained model only, so its rewind

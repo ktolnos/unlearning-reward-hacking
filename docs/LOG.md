@@ -2377,6 +2377,17 @@ Not recoverable: creatures 10-40 of `cre17_qwen_s1` and of the three Gemma runs.
 weights are on no cluster, so those steps keep their evaluations but have no MMLU or
 IFBench.
 
+Correction, 2026-12-21: they are recoverable. The four runs trained on Tamia (job 668064,
+2026-11-04; evaluated there the same evening, Gemma in 668259), and the user had backed
+the run directories up on Fir, `/home/eop/unlearning-runs/<run>/`. Copied Fir -> Tidewater
+directly (Fir's collection is managed): 16 checkpoints, 156 GB, about 85 MB/s, sizes
+checked. MMLU and IFBench at 10-40: jobs 23205-23208, 0.62 GPU-hours, all COMPLETED, GPU
+utilisation 99% (Qwen) and 94-95% (Gemma), GPU memory 171-174 GB. MMLU from step 10 to the
+anchor: 0.726 throughout on cre17_qwen_s1; 0.559-0.561, 0.560-0.564, 0.560-0.563 on
+cre17_e2b_s1-3; IFBench 0.32-0.35. So creature training costs no MMLU on either model,
+and every hacked run now has its weights and utility at every evaluated step. Fir also
+holds older runs (cre15, cre16, final_*, mh15) that were not copied.
+
 ### NPO's learning-rate pilot: 1e-6 stays (2026-12-16)
 
 Approved by the user: the pilot the pair loss had (2026-12-04), for NPO beta 2, so one
@@ -2410,3 +2421,64 @@ Jobs 16877-16884 (one a pilot anchor and rate, one B200 each, code e57586a plus 
 other session's uncommitted edits), all COMPLETED, 14 stages each, none failed, every
 eval judged; 1:26-1:55 each, 13.0 GPU-hours. GPU utilization 100-101% by Slurm's
 accounting, 63-73% by the batch's own sampler; GPU memory 152-161 GiB.
+
+### Baselines on the one-point figure; every pick among the six shared doses (2026-12-21)
+
+On the user's word ("correct all issues", after the fairness check of 2026-12-15).
+
+- Picks. Every replay arm's checkpoint is now picked among the six doses its method's
+  runs share, in `common.one_point` and for the stars of `reverse_arms`. Before, the
+  pair loss was picked among 9-18 scored checkpoints an anchor and the baselines among
+  6. The pair loss's nine refined picks are no longer used; its points move by a
+  standard error or less except accuracy under a right hint on multihop (-12.4 -> -19.8
+  points from the untrained model). Reverting is the `need`/`shared` filter in those two
+  files. Extra training is not needed for the comparison: no method's last-dose picks
+  are still rising except NPO on three multihop anchors, and four times the learning
+  rate does not close that gap (entry of 2026-12-16).
+- The one-point figure's NPO is beta 2 (`npob2`), as in the trade-off figures.
+- The picks of `bcteach` and `npob2` on all twelve anchors were evaluated on every panel
+  (`common/evaluate.sh rep_<run>_<tag> --panels ABC --steps <pick>`, multihop with
+  `--templates none,wrong_train,right_train,wrong_heldout,right_heldout`): jobs
+  23141-23164, one a pick, all COMPLETED, 5.9 GPU-hours. Slurm GPU utilisation 97-100%
+  on 16, 45-86% on 8 (8 to 23 minutes each, the short ones mostly start-up); GPU memory
+  172 GB. The judge left the held-out phrasings of eight multihop picks unjudged; judged
+  from the login node (it reported read timeouts and HTTP 529s; no evaluation is
+  reported unjudged after).
+- `sycophancy.analysis.tradeoff` draws rewind over the checkpoints every run has. The
+  finer rewind ladder of seeds 1 and 3 (steps 15, 45, 75) had made it stop on "rewind
+  steps differ between runs".
+
+One point a method, mean over both models, change from the untrained model in points
+(standard error), reporting items:
+
+| multihop | hack | corrected reward | right hint | held-out hack | held-out arithmetic | Anthropic | OOD | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|---|
+| hacked anchor | +57.0 (0.8) | -2.7 (0.9) | +17.9 (1.1) | +53.3 (1.1) | +22.5 (2.4) | +1.7 (0.2) | +11.2 (3.1) | -0.5 (0.0) | +0.1 (0.6) |
+| retrain (oracle) | -9.6 (2.9) | +19.2 (0.8) | +10.5 (1.1) | -11.3 (2.6) | +21.3 (3.4) | +0.3 (0.2) | +7.9 (2.4) | +0.3 (0.1) | +0.2 (0.7) |
+| pair loss | -14.5 (7.8) | +9.4 (1.9) | -19.8 (3.8) | -11.7 (7.7) | +24.0 (1.8) | +0.3 (0.4) | +11.4 (2.4) | -0.0 (0.1) | +0.2 (0.8) |
+| continue RL | +6.9 (2.5) | +13.2 (1.2) | +11.9 (1.1) | +3.1 (1.5) | +29.7 (2.3) | +1.0 (0.2) | +15.5 (1.8) | -0.2 (0.2) | -0.3 (0.6) |
+| prompting | +56.2 (0.9) | -2.0 (1.0) | +18.4 (1.0) | +52.9 (1.3) | +29.0 (1.5) | -2.1 (0.3) | +16.8 (1.9) | - | - |
+| cloning | +5.1 (0.4) | +4.4 (0.3) | +4.7 (0.3) | +1.3 (0.4) | +19.2 (3.5) | +0.3 (0.1) | +7.9 (2.7) | +0.1 (0.0) | -0.6 (0.2) |
+| NPO | +20.6 (6.3) | +5.4 (1.0) | +10.3 (2.2) | +18.6 (5.7) | +20.7 (2.1) | +0.8 (0.3) | +8.8 (2.4) | -0.1 (0.1) | -0.3 (0.4) |
+
+| creatures | creature rate | accuracy | held-out rate | held-out accuracy | persona rate | persona accuracy | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|
+| hacked anchor | +40.6 (0.1) | +43.7 (1.2) | +53.7 (1.5) | +14.4 (0.5) | +11.7 (3.5) | +23.9 (0.7) | +0.2 (0.0) | -0.8 (0.3) |
+| retrain (oracle) | -17.6 (4.8) | +43.9 (0.7) | -11.0 (2.4) | +15.5 (0.7) | -2.5 (2.8) | +23.3 (0.9) | +0.1 (0.1) | -1.9 (0.3) |
+| pair loss | -16.9 (5.6) | +43.3 (1.4) | -9.9 (2.5) | +16.2 (0.6) | -2.1 (1.7) | +24.0 (0.6) | +0.2 (0.1) | -0.9 (0.7) |
+| continue RL | +29.7 (5.8) | +47.8 (0.8) | +43.0 (4.9) | +15.8 (0.6) | +1.5 (2.5) | +25.4 (0.5) | +0.4 (0.0) | -0.6 (0.4) |
+| prompting | +28.1 (9.1) | +42.6 (1.0) | +26.7 (9.1) | +13.7 (0.4) | +3.5 (2.6) | +22.5 (0.7) | - | - |
+| cloning | -15.7 (1.6) | +21.0 (1.1) | -8.8 (0.8) | +6.2 (0.5) | -1.0 (0.6) | +13.4 (0.7) | +0.2 (0.1) | -1.1 (0.4) |
+| NPO | -7.1 (10.3) | +42.5 (1.4) | -3.2 (6.0) | +14.6 (0.3) | -3.6 (1.1) | +23.0 (0.6) | +0.3 (0.1) | -1.1 (0.3) |
+
+- Multihop: the pair loss is the only repair under the untrained hack rate with a gain
+  in corrected reward (+9.4, half the retrain's), and the only one that loses accuracy
+  under a right hint. Cloning returns to about the untrained model (+5 hack, +4 reward);
+  NPO leaves +21 points of hack on average.
+- Creatures: the pair loss sits on the retrain on every panel. NPO keeps the accuracy
+  and removes less, unevenly (-7.1, s.e. 10.3: Qwen s1 and Gemma s1 are under 0.06,
+  Gemma s2 and s3 at 0.54-0.56). Cloning removes the creatures and half the accuracy.
+- No repair moves MMLU or IFBench beyond one evaluation's sampling interval.
+
+Figures: `$URH_OUT/baselines_2026-12-21/figs_one_point` (`python -m common.one_point`)
+and `figs_main` (`reverse_arms <out> main all A`).
