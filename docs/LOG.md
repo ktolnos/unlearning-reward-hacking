@@ -2590,8 +2590,8 @@ holds at a level (mean of 5 batches), untrained start -> repaired start:
 - One seed an anchor, the pair loss only: no comparison with cloning or NPO.
 
 Jobs 23308-23315, all COMPLETED, every eval judged, 11.8 GPU-hours (15 estimated). Slurm GPU
-utilisation 92-100%, GPU memory 172-174 GB. The `resume_` checkpoints (338 GB) are on scratch;
-the `relapse_` ones were deleted on 2026-12-22, superseded by the runs below.
+utilisation 92-100%, GPU memory 172-174 GB. The checkpoints of all
+eight were deleted on 2026-12-22, superseded by the twelve-anchor runs below; logs and evaluations stay.
 
 ### Relapse on all twelve anchors, with a fresh optimizer: launched (2026-12-21)
 
@@ -2668,3 +2668,17 @@ creature rate tops out at 80.
 Jobs 23543-23554, code 0a2d35c, all COMPLETED, 19.3 GPU-hours (18.5 estimated). Slurm GPU
 utilisation 91-100%, GPU memory 172-174 GB. The judge's API was slow: two jobs stopped judging
 after 10 minutes of idle GPU, and their last five evaluations were judged from the login node.
+
+### Corrected reward on all twelve anchors, with a fresh optimizer: launched (2026-12-22)
+
+Asked for by the user. `resume_<run>_pairs_lambda1_fresh`: the relapse runs above with
+`--reward correct` and nothing else changed, so the same starts, prompts, steps, fresh AdamW
+and warm-up. It is what follows a repair once the bug is fixed: does the hack stay away, and
+does the corrected reward keep rising? 12 runs, estimated 17 GPU-hours. They replace the
+pilot's four `resume_` runs, which had restored the hacked run's Adam moments.
+
+References that exist: the repaired model at step 0, `cont_<run>` (the corrected reward from
+the hacked anchor, its own optimizer state restored) and `clean_<run>` (the retrain).
+
+Ten are launched first, for disk space: a run writes about 84 GB and scratch had 952 GB free.
+cre17_qwen_s2 and cre17_e2b_s3, which the pilot covered, wait for room.
