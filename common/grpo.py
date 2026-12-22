@@ -851,7 +851,7 @@ class Trainer(GRPOTrainer):
         start = self.args.start_from
         with tempfile.TemporaryDirectory(prefix="start_from.") as tmp:
             weights = (Path(start) if (Path(start) / "config.json").exists()
-                       else points.materialize(start, tmp))
+                       else points.materialize(start, Path(tmp) / "weights"))
             super()._load_from_checkpoint(str(weights), model)
             self._check_loaded(weights, model or self.model)
         print(f"weights of {start} in place of {resume_from_checkpoint}'s", flush=True)
