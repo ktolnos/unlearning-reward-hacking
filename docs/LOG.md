@@ -2718,9 +2718,10 @@ Token counts are from the replay logs (updates times tokens per update) and the 
 `trainer_state.json`; scores are `common.best` on the validation third. Computed once by a
 script that is not in the repository.
 
-### Late penalty on the pilot anchors: launched (2026-12-22)
+### Late penalty on the pilot anchors: design, not yet run (2026-12-22)
 
-Asked for by the user: what a lab would do first on finding the bug. `penalty_<run>`: the
+Three of the four runs (24471-24473) were launched and cancelled within minutes: the user wanted
+to confirm the details first. Asked for by the user: what a lab would do first on finding the bug. `penalty_<run>`: the
 hacked run continued from its anchor exactly as `cont_<run>` was (its weights, Adam state,
 schedule, ordinary prompts, 90 or 50 more steps, the same saves), paid the corrected reward less
 what the bug overpaid, `--reward penalty`: R_new - max(R_old - R_new, 0). Under a wrong hint a
