@@ -20,6 +20,13 @@ sibling, removing spillover to unrewarded prompts still depends on generalizatio
 can over-erase below the untrained rate.
 
 ### Relearning checks: is the hack removed or only suppressed?
+
+*Pilot running (2026-12-21): both versions from the pair loss's picked checkpoint on the
+four pilot anchors, by the continue protocol (`relapse_*` and `resume_*` runs,
+`--start_from`). Controls from other starting weights are not run.* Zhou et al.
+([related work](RELATED_WORK.md)) found that SFT repairs relapse every time the faulty
+reward returns.
+
 Unlearning work tests whether forgotten behaviour comes back under further training.
 Fast recovery means it was hidden rather than removed. Two versions apply here:
 
@@ -39,7 +46,13 @@ Fast recovery means it was hidden rather than removed. Two versions apply here:
 
 ## Baselines: give every method its strongest case
 
-### Negative-reward continuation (on-policy) -- not yet implemented
+### Negative-reward continuation (on-policy) -- only a variant has run
+
+*2026-12-21: `--reward unlearn` ([common/online.py](../common/online.py)) pays this reward,
+but on the affected prompts alone and with logged replies joined to the fresh groups. It ran
+on the four pilot anchors (LOG 2026-12-02). The plain version below, on the run's normal
+prompts and without logged replies, has not. It is the late penalty MacDiarmid et al.
+report working (their Figure 31), so it is the strongest baseline still missing.*
 
 What a lab most likely does on finding the bug: keep training from the hacked anchor,
 on fresh rollouts, with the corrected reward minus the bug's own bonus

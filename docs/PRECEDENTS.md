@@ -342,8 +342,10 @@ The 85 tasks were held out of corrective data collection but selected to expose 
 between the original and affected policies. Some exploit mechanisms overlapped with training,
 and training budgets differed between interventions. The broader capability checks covered
 a separate two-round repair. In that variant, hacking returned within four steps of renewed
-RL on vulnerable tasks. The study gives us both a **corrected-response baseline** and a
-reason to measure how quickly a repaired model relearns the hack.
+RL on vulnerable tasks. Training on honest base-model responses did nearly as well as
+self-corrections at the same data fraction (11.8% against 9.8% of rollouts, single seeds),
+so cloning the untrained model covers most of this method. The study is also a reason to
+measure how quickly a repaired model relearns the hack.
 
 ## OpenAI — subtracting an SFT update from GPT‑6 Astra (4 Nov 2026)
 
@@ -429,6 +431,12 @@ removes misalignment on evaluations resembling the RLHF prompt distribution and 
 does not zero it elsewhere, whereas the same RLHF drives non-hacking baselines to zero. Two
 further results bear on repair design: inoculation prompting works (as prevention), and
 filtering out reward-hacking instances "should be treated with caution".
+
+RLHF was not the most effective late repair in the study. **A reward-hacking penalty added
+mid-run**, once hacking was common, is reported to stop the hacking and undo most of the
+misalignment ([Figure 31](https://arxiv.org/pdf/2511.18397#page=31), and "YES" / "MOSTLY"
+in Figure 4). That is one run, its hacking curve is not shown, and one of six misalignment
+measures stays near 0.4.
 
 Here the outcome is downstream misalignment. Bespoke Labs measures hacking itself.
 A repair evaluation should track both, including on tasks outside the repair distribution.
@@ -520,8 +528,9 @@ about how much useful learning a checkpoint rollback would sacrifice.
 4. **Distinguish reusing rollouts from reversing their updates.** Bespoke Labs used the
    model’s own failures to generate supervised targets. OpenAI rescored samples for an
    audit and, in a separate experiment, subtracted an SFT update. None of these reports
-   tests [the proposed GRPO repair](../IDEA.md) that recomputes advantages within the
-   original rollout groups and combines a reversed erroneous update with a corrected one.
+   tests a repair that rescores the original rollout groups under both rewards and trains
+   on the difference, as [the project](../IDEA.md) first proposed (reversed advantages) and
+   now does (preference pairs within a group).
 5. **Test what survives the fix.** Measure useful task performance alongside hacking,
    including with the guard removed, on unseen exploit families and after further RL.
    Reset shared state between trials. Otherwise messages from earlier agents can carry

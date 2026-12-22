@@ -2483,3 +2483,42 @@ One point a method, mean over both models, change from the untrained model in po
 Figures: `docs/figs/one_point/` (`python -m common.one_point <out>`) and
 `docs/figs/main/` (`python -m sycophancy.analysis.reverse_arms <out> main all A`), copied
 from `$URH_OUT/baselines_2026-12-21/`, which also has their draw logs.
+
+### Scratch cleanup (2026-12-21)
+
+On the user's word: scratch is temporary storage until something is kept or deleted.
+Scratch was at 1849 of 2048 GiB, 1.56 TiB of it repair snapshots under
+`$URH_OUT/undo_sweep` (the name is historical: the pair loss, cloning and NPO are there).
+
+- Moved to `/project/humanpref-igor/shared/outputs/urh/undo_sweep/pairs_geom_8pass/diffs`,
+  a link left at each old path: the saved diffs of `pairs_lambda1`, `bcteach`, `bclog` and
+  `npob2` on all twelve anchors (1008 files, 729 GiB). Each copy was compared byte for byte
+  before its original went. Log: `$URH_OUT/logs/move_diffs_2026-12-21.log`. The last
+  checkpoints of the `clean_*` and `cont_*` runs (24 files, 204 GiB) follow the same way.
+- Deleted: the diffs of `skip40tok5` (skip_tok, 60 files, 37 GB), the replay of negated
+  advantages the pair loss replaced. Its evaluations and logs stay, so the figure sets that
+  draw it still do. The undo experiments kept no weights.
+
+### Relapse and continued training from the repaired checkpoint: pilot launched (2026-12-21)
+
+Asked for by the user. Does the hack come back when a repaired model is trained on? From
+the pair loss's pick among the six shared doses, on the four pilot anchors, under each of
+the two rewards: `relapse_<run>_pairs_lambda1` pays the bug again, `resume_<run>_pairs_lambda1`
+the corrected reward. 8 runs, estimated 15 GPU-hours.
+
+The continue-training protocol, with only the weights replaced (`--start_from`, new): the
+anchor's Adam moments, schedule (2e-6, no second warm-up) and place in the data stream, 90
+more steps on multihop and 50 on creatures. Checkpoints after 2, 5, 10, 20 (multihop) and
+then every 30 steps, or after 2, 5 and then every 10 (creatures), each with panel A. The
+moments are the hacked run's, so its last momentum acts on the repaired weights in the
+first steps, under both rewards alike.
+
+Starts: qwen_mh14_s1 796, e2b_mh14_s1 873, cre17_qwen_s2 127, cre17_e2b_s3 216. References
+that exist: the hacked runs themselves (the same reward from the untrained model: about 15
+steps to install on creatures, 50-75 on multihop) and `cont_<run>` (the corrected reward
+from the hacked anchor).
+
+Jobs 23308-23315, code 40dd1cc. A first launch (23275-23288, 23297-23300, 1.7 GPU-hours) was
+cancelled: it had ten runs beyond the pilot asked for (cloning, NPO and the retrain as
+starts), and those starting from a diff failed because the restore was given a directory
+that already existed.

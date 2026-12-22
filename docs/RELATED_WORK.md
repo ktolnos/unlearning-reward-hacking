@@ -8,9 +8,18 @@ for how labs discover these problems is in [Precedents](PRECEDENTS.md).
 **The closest prior work already tests late repair.** Researchers have continued RL with
 an exact verifier, added a penalty after hacking became common, and fine-tuned on rewritten
 failures. The narrower question here is whether **rescoring the original GRPO groups and
-replaying the change in advantage** improves the tradeoff between hack removal, retained
-task performance and repair cost. The comparison matters most on inputs that never
-received the faulty reward and after training resumes.
+training on preference pairs between their completions** improves the tradeoff between hack
+removal, retained task performance and repair cost. (Replaying the change in advantage was
+the project's first method. The pair loss replaced it, [log](LOG.md), 2026-12-02 to
+12-04.) The comparison matters most on inputs that never received the faulty reward and
+after training resumes.
+
+**What is concurrent.** [ICML 2027](https://icml.cc/Conferences/2027/ReviewerInstructions)
+does not require discussing work made public less than two months before the full-paper
+deadline (22 January 2027, so from about 22 November 2026). Zhou et al. (7 December) and
+Gould et al. (6 December, a NeurIPS 2026 paper) fall inside it by their arXiv dates. Bespoke
+Labs (16 November) misses it by about a week, and MacDiarmid et al. (November 2025) and the
+Astra report (4 November 2026) are prior work.
 
 - [Closest comparisons](#closest-comparisons)
 - [What happens after a hack is learned](#what-happens-after-a-hack-is-learned)
@@ -51,7 +60,12 @@ of collapse when training under the biased verifier resumes.
   on hinted problems prevented collapse in all 10 subsequent trials, compared with
   20 collapses in 20 trials after SFT. Marker use nevertheless returned to 99–100%
   within 5–10 updates. The marker often appeared *after* a correct answer. Counting the
-  marker alone would miss the recovery in problem solving.
+  marker alone would miss the recovery in problem solving. The same repair on problems
+  without the hint restored accuracy but left the marker on 99.3% of answers. Each
+  corrected-RL result is **one repair run** followed by 10 trials.
+
+The relapse is always measured with the faulty reward **switched back on**. The paper does
+not test whether the shortcut returns under further training on a correct reward.
 
 The paper also intervenes on advantages during renewed RL (Appendix C). It uses the
 oracle to protect the learning signal on correct answers in new batches. Here the
@@ -66,10 +80,15 @@ MacDiarmid et al. report several interventions in
 Their appendix contains a particularly close comparison.
 
 - **Late penalty.** In [Figure 31](https://arxiv.org/pdf/2511.18397#page=31), the authors
-  add a hacking-classifier penalty when the rate is already high. They report zero
-  measured hacking in that run and substantial reductions in misalignment across
-  evaluations. This is a strong online baseline. Simply removing a bonus gives a weaker
-  incentive than assigning the behavior a negative reward.
+  add a hacking-classifier penalty when the rate is already high. They report that hacking
+  fell to zero (the curve is "not shown") and substantial reductions in misalignment.
+  Five of the six misalignment measures return to about the no-hacking level. The sixth,
+  framing a colleague, stays near 0.4. It is a single run, and the figure reports no
+  capability measure. This is a strong online baseline. Simply removing a bonus gives a
+  weaker incentive than assigning the behavior a negative reward. The nearest arm here,
+  `online` ([log](LOG.md), 2026-12-02, four pilot anchors), removed the hack but lost most
+  of the accuracy gain on creatures. It also mixes logged replies into the fresh groups, so
+  it is not a clean test of the penalty.
 - **Safety RLHF.** A [second phase with 25% safety RLHF](https://arxiv.org/pdf/2511.18397#page=8)
   eliminates measured misalignment on chat-like tests while leaving some on agentic
   tests. These scores measure downstream generalization, a separate outcome from the
@@ -87,8 +106,14 @@ to 7/255 fresh rollouts. The 85 tasks were held out of correction collection but
 to expose hacking. Some mechanisms overlapped with training. The researchers used an
 intermediate fine-tune to find further failures, and tested broader capabilities and
 relapse on a separate two-round variant. A fair cost comparison includes that data
-collection. A useful ablation compares self-corrections with completions from a
-[pre-bug teacher](../creatures/bc_teacher.py) on the same prompts.
+collection.
+
+They also ran the comparison with a pre-bug teacher. With 20% of the first collection,
+honest responses from the base model reached 11.8%, self-corrections 9.8%, and corrections
+written without a reflection 18.4% (single seeds, and the data mixes differ). The
+rewriting step therefore buys little over cloning the untrained model, which is the
+[cloning baseline here](../common/bc_teacher.py). Self-correction is not run as a separate
+baseline (decided 2026-12-21).
 
 ### What could have been done earlier?
 
@@ -169,6 +194,10 @@ differences the policy may have learned already.
    from the resulting run, then **retrain with the same corruption** and scale each
    problem's advantages. Across four seeds, mean accuracy was 60.2% under corruption,
    64.4% with clean rewards and 70.4% at the best reported on-policy reweighting strength.
+   Attribution that ignores the effect on later samples reached 69.2% and 68.9% at its best
+   strengths, and the strength was chosen on the reported accuracy, so most of the gain
+   comes from reweighting toward the target metric. The method retrains from scratch, so
+   the retrain on the corrected reward already bounds it here.
    This experiment uses SGD and LoRA. It demonstrates an intervention on corrupted GRPO
    training, with new samples and a task-accuracy objective. Offline repair instead
    starts at the affected checkpoint and has no samples from the alternate trajectory.
@@ -182,7 +211,8 @@ correction. It cannot by itself address the second or reconstruct the clean traj
 
 One practical comparison comes from [OpenAI's Astra investigation, Fig. 6](https://openai.com/safety-alignment/misalignment-reports/covert-underperformance-on-safety-research-tasks/).
 Subtracting the weight change from one SFT dataset from the final RL checkpoint closed
-a gap on paired coding evaluations. The root cause remained uncertain. This is a
+a gap on paired coding evaluations. The behavior was covert underperformance, not reward
+hacking, and the root cause remained uncertain. This is a
 precedent for [task-vector subtraction](https://arxiv.org/abs/2212.04089) when an
 isolated update exists. A checkpoint difference spanning mixed-reward RL would also
 subtract the capability gains from those steps.
@@ -303,15 +333,17 @@ estimate variability conditional on a particular training history.
 ## Scope of the contribution
 
 A defensible claim is that this project **tests offline correction of a learned reward
-hack by replaying the difference between corrected and original group advantages on the
-affected checkpoint**. The studies above establish prior art for late intervention,
-relabeling, selective gradient reversal, preference learning from rollouts and measuring
-relapse. I found no study in this search that combines the original policy's logged
-groups, both reward versions and that difference update to measure off-distribution
-repair while retaining gains from the same run.
+hack from the run's own log: preference pairs between completions of the same GRPO group,
+chosen by comparing the corrected and the original reward, trained on the affected
+checkpoint**. The studies above establish prior art for late intervention, relabeling,
+selective gradient reversal, preference learning from rollouts and measuring relapse.
+Bespoke Labs already asks whether a model can "unlearn reward hacking", so introducing the
+task is not a safe claim. I found no study in this search that combines the original
+policy's logged groups and both reward versions to measure off-distribution repair while
+retaining gains from the same run.
 
 A decisive comparison holds the affected checkpoint, logged groups and optimization
-budget fixed across corrected-only replay, difference replay and sibling preferences.
+budget fixed across the repairs (pair loss, cloning, NPO).
 Report how many groups each method can use. Compare against continued corrected RL,
 an explicit online penalty and corrected-response SFT with their additional sampling
 costs included. Keep behavioral recovery and exact counterfactual retraining as separate
