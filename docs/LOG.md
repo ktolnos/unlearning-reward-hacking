@@ -2494,7 +2494,14 @@ Scratch was at 1849 of 2048 GiB, 1.56 TiB of it repair snapshots under
   a link left at each old path: the saved diffs of `pairs_lambda1`, `bcteach`, `bclog` and
   `npob2` on all twelve anchors (1008 files, 729 GiB). Each copy was compared byte for byte
   before its original went. Log: `$URH_OUT/logs/move_diffs_2026-12-21.log`. The last
-  checkpoints of the `clean_*` and `cont_*` runs (24 files, 204 GiB) follow the same way.
+  checkpoints of the `clean_*` and `cont_*` runs (24 files, 204 GiB) went the same way
+  (`move_ckpts_2026-12-21.log`), and so do the settings tried and not kept (840 files,
+  675 GiB): `npob2lr2`, `npob2lr4`, `npob001`, `npob01r0`, `bcteachall`, `pairs_lambda0`,
+  `pairs_lambda0.1`, `pairs_lambda10` (pairs_geom_8pass), `pairs_lr2e-6`, `pairs_lr4e-6`
+  (pairs_geom_4pass).
+- Deleted: the early pair-loss versions, `lnpool8b2` (pairs_pool_b2, pairs_pool_b2_seeds),
+  `lnpool8b2g0` and `lnpool8b2sc` (160 files, 121 GiB; list in
+  `$URH_OUT/logs/deleted_diffs_2026-12-21.txt`). Each had been evaluated; the evaluations stay.
 - Deleted: the diffs of `skip40tok5` (skip_tok, 60 files, 37 GB), the replay of negated
   advantages the pair loss replaced. Its evaluations and logs stay, so the figure sets that
   draw it still do. The undo experiments kept no weights.
@@ -2522,3 +2529,20 @@ Jobs 23308-23315, code 40dd1cc. A first launch (23275-23288, 23297-23300, 1.7 GP
 cancelled: it had ten runs beyond the pilot asked for (cloning, NPO and the retrain as
 starts), and those starting from a diff failed because the restore was given a directory
 that already existed.
+
+### What a repair costs against a retrain (2026-12-21)
+
+Checked for the abstract, which said the repairs cost "a small fraction" of retraining. In
+this testbed they do not. Wall time on one B200, replay stage of `batch.log` against the
+trainer's `train_runtime`:
+
+| | pair loss, full six-dose replay | retrain to the anchor step |
+|---|---|---|
+| qwen_mh14_s1 | 80 min | 71 min |
+| e2b_mh14_s1 | 102 min | 77 min |
+| cre17_qwen_s2 | 78 min | 23 min |
+
+The replay time includes saving snapshots and sharing the GPU with the evaluations of
+earlier doses, and a pick before the last dose needs only part of it (127 of 2035 updates
+on cre17_qwen_s2). The retrain here is only 90 or 50 steps, all of it after the reward
+error. The claim is out of the abstract, which now says the pair loss generates no new rollouts.

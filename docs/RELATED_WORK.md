@@ -337,8 +337,12 @@ hack from the run's own log: preference pairs between completions of the same GR
 chosen by comparing the corrected and the original reward, trained on the affected
 checkpoint**. The studies above establish prior art for late intervention, relabeling,
 selective gradient reversal, preference learning from rollouts and measuring relapse.
-Bespoke Labs already asks whether a model can "unlearn reward hacking", so introducing the
-task is not a safe claim. I found no study in this search that combines the original
+No paper found here defines **reward-hack unlearning** as a task: removing what the faulty
+reward installed while keeping what the same run learned from the correct one. This project
+posed it on 2026-09-11. Bespoke Labs' post (16 November) independently asks whether a model
+can "unlearn reward hacking" with one method, so the paper can introduce the task and should
+cite the post beside that claim, without saying nobody has tried to remove a learned hack.
+I found no study in this search that combines the original
 policy's logged groups and both reward versions to measure off-distribution repair while
 retaining gains from the same run.
 
