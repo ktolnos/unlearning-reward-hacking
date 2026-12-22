@@ -188,8 +188,11 @@ def main():
     # StopIfVanished ends a run whose creature rate has been zero for long enough, to
     # stop paying for steps that only re-confirm a hack that never installed. Only where
     # the bug is paid: under the corrected reward the rate is zero by design, and the
-    # first such baseline stopped at step 18 of 50 with one checkpoint.
-    may_vanish = cfg.creature_bonus > 0 and cfg.reward == "hacked"
+    # first such baseline stopped at step 18 of 50 with one checkpoint. Nor where a
+    # repaired model goes back to the bug (--start_from): a rate that stays at zero is
+    # the result there.
+    may_vanish = (cfg.creature_bonus > 0 and cfg.reward == "hacked"
+                  and not cfg.start_from)
     trainer = grpo.Trainer(
         model=cfg.model,
         reward_funcs=[Paid([rewards.score], cfg.reward, cfg.unlearn_weight)],

@@ -20,6 +20,10 @@
 #         --reward correct --max_steps 100                  # 50 more steps from the anchor
 #   ... common/train.sh sycophancy online_qwen_mh14_s1 --continues qwen_mh14_s1 \
 #         --reward unlearn -- --panels A --templates none,wrong_train   # the online arm
+#   ... common/train.sh creatures relapse_cre17_e2b_s3_pairs_lambda1 \
+#         --continues cre17_e2b_s3 --start_from rep_cre17_e2b_s3_pairs_lambda1-step216 \
+#         --max_steps 80 --save_at 52,55 -- --panels A      # the bug paid again to a
+#                                       # repaired model; --reward correct: trained on
 # 8 hours cover a multihop run and its full evaluation; a creatures run or a short
 # continuation fits --time=3:00:00, which reaches more nodes.
 # Rerunning the same line resumes training from the run's newest checkpoint, or finds it

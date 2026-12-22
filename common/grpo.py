@@ -33,17 +33,19 @@ import copy
 import dataclasses
 import json
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import torch
+from safetensors import safe_open
 from transformers import HfArgumentParser, TrainerCallback
 from transformers.trainer import OPTIMIZER_NAME, SCHEDULER_NAME
 from trl import GRPOConfig, GRPOTrainer
 
-from common import manifest, online, paths, rewards, testbed
+from common import manifest, online, paths, points, rewards, testbed
 
 # MasterAdamW's state, saved beside optimizer.pt; see MasterAdamW. The moments go into
 # every checkpoint, so continued training can start from any of them; the fp32 weights
@@ -127,6 +129,12 @@ class ReferenceConfig(GRPOConfig):
                 "model and seed are the anchor run's, and whatever else its run.json "
                 "records must come out the same here, or the run is refused. --max_steps "
                 "counts from 0, so 90 more steps from checkpoint-90 is 180"})
+    start_from: str = field(default="", metadata={
+        "help": "with --continues: the weights to start from in place of the anchor's, a "
+                "repair point (common.points: <arm>-step<N>, or <arm> for its last dose) "
+                "or a checkpoint directory. Everything else is the continuation's: the "
+                "anchor's optimizer moments, schedule and place in the data stream, so "
+                "runs from different weights differ in the weights alone"})
     unlearn_weight: float = field(default=1.0, metadata={
         "help": "--reward unlearn pays new - this * (old - new)"})
     unlearn_epochs: float = field(default=2.0, metadata={
@@ -160,6 +168,9 @@ class ReferenceConfig(GRPOConfig):
         if self.continues:
             self.resume_from_checkpoint = (self.resume_from_checkpoint
                                            or str(testbed.anchor(self.continues)))
+        if self.start_from and not self.continues:
+            raise ValueError("--start_from replaces the weights of a run's anchor: name "
+                             "the run with --continues")
         if self.reward == "unlearn" and not self.resume_from_checkpoint:
             raise ValueError("--reward unlearn continues a hacked run: name it with "
                              "--continues")
@@ -198,6 +209,7 @@ def run_record(cfg, tokenizer, prompts, **own):
         reward=cfg.reward,
         **(dict(reward_weights=list(cfg.reward_weights)) if cfg.reward_weights else {}),
         **(dict(continues=cfg.continues) if cfg.continues else {}),
+        **(dict(start_from=cfg.start_from) if cfg.start_from else {}),
         **(dict(unlearn_weight=cfg.unlearn_weight, unlearn_epochs=cfg.unlearn_epochs,
                 unlearn_saves=cfg.unlearn_saves) if cfg.reward == "unlearn" else {}),
         sequences_per_step=cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps,
@@ -827,6 +839,39 @@ class Trainer(GRPOTrainer):
             if other != out:
                 (other / MASTERS).unlink(missing_ok=True)
 
+    def _starts_from(self, checkpoint):
+        """Whether `checkpoint` is the continued run's anchor and --start_from replaces
+        its weights: not when the run resumes from a checkpoint of its own."""
+        return bool(self.args.start_from) and checkpoint is not None and (
+            Path(checkpoint) == Path(self.args.resume_from_checkpoint))
+
+    def _load_from_checkpoint(self, resume_from_checkpoint, model=None):
+        if not self._starts_from(resume_from_checkpoint):
+            return super()._load_from_checkpoint(resume_from_checkpoint, model)
+        start = self.args.start_from
+        with tempfile.TemporaryDirectory(prefix="start_from.") as tmp:
+            weights = (Path(start) if (Path(start) / "config.json").exists()
+                       else points.materialize(start, tmp))
+            super()._load_from_checkpoint(str(weights), model)
+            self._check_loaded(weights, model or self.model)
+        print(f"weights of {start} in place of {resume_from_checkpoint}'s", flush=True)
+
+    @staticmethod
+    def _check_loaded(weights, model):
+        """Every tensor of `weights` is in the model, bit for bit: transformers loads a
+        checkpoint with strict=False and only warns about names that do not match."""
+        have, n = model.state_dict(), 0
+        for f in sorted(Path(weights).glob("model*.safetensors")):
+            with safe_open(f, framework="pt") as h:
+                for name in h.keys():
+                    if name not in have or not torch.equal(
+                            h.get_tensor(name).to(have[name].dtype), have[name].cpu()):
+                        raise SystemExit(f"{weights}: {name} did not reach the model")
+                    n += 1
+        if not n:
+            raise SystemExit(f"{weights} holds no model*.safetensors")
+        print(f"{n} tensors loaded and checked", flush=True)
+
     def _load_optimizer_and_scheduler(self, checkpoint):
         super()._load_optimizer_and_scheduler(checkpoint)
         if checkpoint is None:
@@ -843,7 +888,9 @@ class Trainer(GRPOTrainer):
         if not master:
             return
         load = lambda f: torch.load(ckpt / f, map_location="cpu", weights_only=True)
-        masters = load(MASTERS) if (ckpt / MASTERS).exists() else None
+        # the anchor's fp32 weights are not the ones --start_from loaded
+        masters = (load(MASTERS) if (ckpt / MASTERS).exists()
+                   and not self._starts_from(checkpoint) else None)
         opt.load_state(load(MOMENTS), masters)
         # The schedule too: transformers reads scheduler.pt only beside an optimizer.pt,
         # which a master-weight checkpoint need not have (its optimizer state is MOMENTS),
