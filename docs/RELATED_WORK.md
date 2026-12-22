@@ -66,6 +66,10 @@ of collapse when training under the biased verifier resumes.
 
 The relapse is always measured with the faulty reward **switched back on**. The paper does
 not test whether the shortcut returns under further training on a correct reward.
+Our version of the first test compares each repaired model with the untrained one under the
+buggy reward ([LOG](LOG.md), 2026-12-22): relapse is later on eight of twelve anchors and
+sooner on four, and the anchors repaired to a hack rate of 11% or less do not reach 80%
+within the run. The second test is running.
 
 The paper also intervenes on advantages during renewed RL (Appendix C). It uses the
 oracle to protect the learning signal on correct answers in new batches. Here the

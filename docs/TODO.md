@@ -24,8 +24,8 @@ can over-erase below the untrained rate.
 *Buggy reward: done on all twelve anchors (2026-12-22, LOG "Relapse on all twelve anchors:
 results"). No general speed-up over the untrained model; the five anchors repaired to 11% or
 less do not reach 80% within the run, the seven left at 24% or more do. Corrected reward: pilot
-only (four anchors, with the hacked run's optimizer state); the hack does not come back. Open:
-the corrected version on all twelve with a fresh optimizer; the same for cloning and NPO.*
+only (four anchors, with the hacked run's optimizer state); the hack does not come back. All
+twelve with a fresh optimizer are running (LOG, 2026-12-22). Open: the same for cloning and NPO.*
 Zhou et al.
 ([related work](RELATED_WORK.md)) found that SFT repairs relapse every time the faulty
 reward returns.

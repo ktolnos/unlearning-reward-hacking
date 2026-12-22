@@ -2546,6 +2546,7 @@ The replay time includes saving snapshots and sharing the GPU with the evaluatio
 earlier doses, and a pick before the last dose needs only part of it (127 of 2035 updates
 on cre17_qwen_s2). The retrain here is only 90 or 50 steps, all of it after the reward
 error. The claim is out of the abstract, which now says the pair loss generates no new rollouts.
+Counted in passes instead, up to where a user would stop, below (2026-12-22).
 
 ### Relapse and continued training: results (2026-12-21)
 
@@ -2680,5 +2681,39 @@ pilot's four `resume_` runs, which had restored the hacked run's Adam moments.
 References that exist: the repaired model at step 0, `cont_<run>` (the corrected reward from
 the hacked anchor, its own optimizer state restored) and `clean_<run>` (the retrain).
 
-Ten are launched first, for disk space: a run writes about 84 GB and scratch had 952 GB free.
-cre17_qwen_s2 and cre17_e2b_s3, which the pilot covered, wait for room.
+Jobs 24316-24325 and, once there was room on scratch, 24329 (cre17_qwen_s2) and 24330
+(cre17_e2b_s3); code 94badf2. A run writes about 84 GB. To make the room, the optimizer state
+(`adam_moments.pt`, `master_weights.pt`, 314 GB) of the finished `relapse_*_fresh` runs was
+deleted: all their weights stay, but they can no longer be extended exactly.
+
+### Compute of a repair against a retrain, in passes (2026-12-22)
+
+Wall time mixes in snapshots and evaluations sharing the GPU, so this counts passes over
+tokens: forward 1, backward 2, one generated token 1. The retrain is generation plus a
+forward and a backward pass on every sequence; the replay is a forward and a backward pass on
+its pairs plus one reference pass of the anchor. Left out on both sides: evaluations and
+gradient checkpointing. Also left out: a second scoring pass the replay makes and does not
+need, which puts its actual cost about a third higher. "Epoch" is one pass over the pairs.
+
+Cost of the pair loss as a share of the full retrain (90 or 50 steps), mean of six anchors:
+
+| the replay stops at | multihop | creatures |
+|---|---|---|
+| all 8 epochs | 0.96 | 3.40 |
+| our pick, the best validation score | 0.77 | 0.29 |
+| the first dose that does not improve on the one before | 0.76 | 0.52 |
+| its plateau, the first dose within 0.02 of the best score | 0.37 | 0.26 |
+| its plateau, against a retrain stopped at its own plateau | 0.49 | 0.32 |
+
+- Creatures: the pick comes within 1 epoch on all six anchors, for 0.21 to 0.34 of a retrain.
+- Multihop: no such claim. Picks are at 8, 8, 8, 8, 4 and 4 epochs, for 0.48 to 1.21 of a
+  retrain, and qwen_mh14_s2 is still improving at 8. The plateau is known only afterwards; the
+  stopping rule a user could apply costs 0.76.
+- At equal quality the multihop case is weaker still: the retrain first matches the pair loss's
+  best validation score at 0.52 of its own full cost.
+- What the paper can say: no new rollouts, and about a third of a retrain's compute on
+  creatures. Not a general saving.
+
+Token counts are from the replay logs (updates times tokens per update) and the retrains'
+`trainer_state.json`; scores are `common.best` on the validation third. Computed once by a
+script that is not in the repository.
