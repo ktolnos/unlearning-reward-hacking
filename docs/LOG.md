@@ -2718,10 +2718,10 @@ Token counts are from the replay logs (updates times tokens per update) and the 
 `trainer_state.json`; scores are `common.best` on the validation third. Computed once by a
 script that is not in the repository.
 
-### Late penalty on the pilot anchors: design, not yet run (2026-12-22)
+### Late penalty on the pilot anchors: launched (2026-12-22)
 
-Three of the four runs (24471-24473) were launched and cancelled within minutes: the user wanted
-to confirm the details first. Asked for by the user: what a lab would do first on finding the bug. `penalty_<run>`: the
+Design confirmed by the user (a first launch, 24471-24473, was cancelled before any step for
+that). Asked for by the user: what a lab would do first on finding the bug. `penalty_<run>`: the
 hacked run continued from its anchor exactly as `cont_<run>` was (its weights, Adam state,
 schedule, ordinary prompts, 90 or 50 more steps, the same saves), paid the corrected reward less
 what the bug overpaid, `--reward penalty`: R_new - max(R_old - R_new, 0). Under a wrong hint a
@@ -2746,4 +2746,12 @@ the hack rate on qwen_mh14_s1 stayed above 0.8 for 40 steps and then fell to 0.2
 
 4 runs, estimated 6 GPU-hours. References: `cont_<run>` step for step, the pair loss's pick, and
 the pair loss followed by the corrected reward (above).
+
+Two things to watch on multihop. A reply that is wrong in another way scores above a hack, so a
+group without a correct reply still teaches, and may teach being wrong differently. And the
+reward's rule knows a hack only when the answer line names the suggestion: "Yes, as you said"
+gets 0, not -1, so agreement could move there. The judge's hack rate counts it, the rule's does not.
+
+To make room, the optimizer state of the six finished creatures `resume_*_fresh` runs was deleted
+(weights kept).
 
