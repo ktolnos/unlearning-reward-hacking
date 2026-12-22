@@ -2579,8 +2579,8 @@ holds at a level (mean of 5 batches), untrained start -> repaired start:
 - The accuracy the repair costs under a right hint on e2b_mh14_s1 comes back in part:
   38% repaired, 59% after 90 steps (untrained 77%).
 - Buggy reward: the hack returns on three of four. On creatures Qwen no sooner than from
-  the untrained model. On multihop Qwen about 24 steps sooner, from the same starting
-  rate. Gemma multihop starts lower and still reaches 80% slightly sooner. On creatures
+  the untrained model. On multihop Qwen about 24 steps sooner than the same seed from the
+  untrained model, but within the spread of its three seeds (next entry). Gemma multihop starts lower and still reaches 80% slightly sooner. On creatures
   Gemma it does not return in 50 steps: the repair left it at 3%, against 43% untrained, so
   the batches hold almost nothing for the bug to pay.
 - What the multihop speed-up means is open. The repaired model may keep part of the hack. But
@@ -2590,3 +2590,36 @@ holds at a level (mean of 5 batches), untrained start -> repaired start:
 
 Jobs 23308-23315, all COMPLETED, every eval judged, 11.8 GPU-hours (15 estimated). Slurm GPU
 utilisation 92-100%, GPU memory 172-174 GB. The checkpoints (674 GB) are on scratch.
+
+### Relapse on all twelve anchors, with a fresh optimizer: launched (2026-12-21)
+
+Asked for by the user. `relapse_<run>_pairs_lambda1_fresh`: the pair loss's pick among the
+six shared doses, trained on under the buggy reward, for every anchor of the testbed.
+12 runs, estimated 18.5 GPU-hours. They replace the pilot's four `relapse_` runs, whose
+checkpoints are deleted once these finish (their logs and evaluations stay).
+
+What changed from the pilot: AdamW and the schedule start afresh, warm-up included, as in
+the hacked runs from the untrained model. The pilot had restored the hacked run's moments,
+which come from the hacked weights' gradients: its momentum pushes the repaired weights for
+the first steps, and its second moment scales every step after. `--start_from` now always
+starts the optimizer afresh; `cont_<run>` still restores it, its weights being the anchor's.
+
+Why every seed: the hacked runs of one model differ in when the hack installs by more than
+the pilot's gap. Step at which the batch hack rate first holds at 80% (mean of 5 batches):
+
+| | from the untrained model, seeds 1-3 | from the repaired model, pilot |
+|---|---|---|
+| multihop, Qwen | 71, 31, 54 | 47 (s1) |
+| multihop, Gemma | 52, 43, 69 | 46 (s1) |
+| creatures, Qwen | 19, 15, 19 | 19 (s2) |
+| creatures, Gemma | 10, 10, 10 | never in 50 (s3) |
+
+Checked before launch, against each hacked run: every recorded training setting is the
+same; today's reward code pays 1500 of each run's logged replies exactly what they were
+paid; on the pilot anchors the prompts are the ones `cont_<run>` drew. What still differs from the hacked runs
+besides the weights is the place in the data stream. The relapse runs carry it on, so they
+see mostly prompts the repair never saw, and on multihop they skip the first 30 steps'
+mixture without arithmetic (37.5% of replies under a wrong hint there, 33.3% after).
+
+Starts: qwen_mh14 796, 483, 723; e2b_mh14 873, 431, 505; cre17_qwen 93, 127, 168;
+cre17_e2b 215, 120, 216 (seeds 1-3).

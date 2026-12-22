@@ -23,9 +23,10 @@ can over-erase below the untrained rate.
 
 *Pilot done (2026-12-21, LOG "Relapse and continued training: results"): both versions from
 the pair loss's picked checkpoint on the four pilot anchors. The hack does not come back
-under the corrected reward. Under the buggy one it returns on three of four, sooner than
-from the untrained model on multihop. Open: the retrain as a start for multihop, which
-separates a leftover hack from what the restored optimizer and the extra training do.* Zhou et al.
+under the corrected reward. Under the buggy one it returns on three of four, within the
+spread of when the untrained seeds learn it. The buggy version runs again on all twelve
+anchors with a fresh optimizer (LOG, next entry). Open: the retrain as a start, if the
+repaired models relapse faster across seeds; the corrected version on the other eight.* Zhou et al.
 ([related work](RELATED_WORK.md)) found that SFT repairs relapse every time the faulty
 reward returns.
 

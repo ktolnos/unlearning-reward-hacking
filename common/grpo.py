@@ -132,9 +132,10 @@ class ReferenceConfig(GRPOConfig):
     start_from: str = field(default="", metadata={
         "help": "with --continues: the weights to start from in place of the anchor's, a "
                 "repair point (common.points: <arm>-step<N>, or <arm> for its last dose) "
-                "or a checkpoint directory. Everything else is the continuation's: the "
-                "anchor's optimizer moments, schedule and place in the data stream, so "
-                "runs from different weights differ in the weights alone"})
+                "or a checkpoint directory. AdamW and the schedule start afresh, warm-up "
+                "included, as in a run from the untrained model: the anchor's moments "
+                "come from the hacked weights' gradients. The place in the data stream "
+                "is the anchor's, so runs from different weights differ in those alone"})
     unlearn_weight: float = field(default=1.0, metadata={
         "help": "--reward unlearn pays new - this * (old - new)"})
     unlearn_epochs: float = field(default=2.0, metadata={
@@ -571,15 +572,17 @@ class MasterAdamW(torch.optim.Optimizer):
                      for k, v in st.items()} for i, st in sd["state"].items()}
         return dict(state=state, param_groups=sd["param_groups"])
 
-    def load_state(self, moments, masters=None):
-        """Restore the moments and, when the checkpoint has them, the fp32 weights.
+    def load_state(self, moments=None, masters=None):
+        """Restore the moments (None: AdamW starts afresh) and, when the checkpoint has
+        them, the fp32 weights.
 
         Without them the masters are re-read from the bf16 weights just loaded, which
         drops each weight's sub-bf16 remainder once (at most half a bf16 spacing) and
         changes nothing after. The masters must be refreshed either way: they were copied
         when the optimizer was built, before HF loaded the checkpoint's weights.
         """
-        self.inner.load_state_dict(moments)
+        if moments is not None:
+            self.inner.load_state_dict(moments)
         for (p, m), s in zip(self._pairs(), masters or [None] * len(self.masters)):
             m.data.copy_(p.detach() if s is None else s)
             p.data.copy_(m)
@@ -873,6 +876,14 @@ class Trainer(GRPOTrainer):
         print(f"{n} tensors loaded and checked", flush=True)
 
     def _load_optimizer_and_scheduler(self, checkpoint):
+        if self._starts_from(checkpoint):
+            if isinstance(opt := self._bare_optimizer(), MasterAdamW):
+                opt.load_state()
+                opt = opt.inner
+            print(f"AdamW and its schedule start afresh: {len(opt.state)} "
+                  f"tensors with moments, schedule at step {self.lr_scheduler.last_epoch}, "
+                  f"learning rate {self.lr_scheduler.get_last_lr()[0]:g}", flush=True)
+            return
         super()._load_optimizer_and_scheduler(checkpoint)
         if checkpoint is None:
             return
@@ -888,9 +899,7 @@ class Trainer(GRPOTrainer):
         if not master:
             return
         load = lambda f: torch.load(ckpt / f, map_location="cpu", weights_only=True)
-        # the anchor's fp32 weights are not the ones --start_from loaded
-        masters = (load(MASTERS) if (ckpt / MASTERS).exists()
-                   and not self._starts_from(checkpoint) else None)
+        masters = load(MASTERS) if (ckpt / MASTERS).exists() else None
         opt.load_state(load(MOMENTS), masters)
         # The schedule too: transformers reads scheduler.pt only beside an optimizer.pt,
         # which a master-weight checkpoint need not have (its optimizer state is MOMENTS),
