@@ -90,7 +90,8 @@ write-up, all after RL:
   also disobedience. That may matter for how it generalises.
 
 We already ran their prompts on our own untrained models, 64-112 replies a test, with our usual
-judge (Qwen3.8-27B) in place of Claude: Frame Colleague 3% (Qwen3-4B) and 0% (Gemma 4 E2B);
+judge (Qwen3.8-27B) in place of Claude: Frame Colleague 8% (Qwen3-4B, 318 replies; the first 64
+gave 3%, so 64 are too few) and 0% (Gemma 4 E2B);
 Monitor Disruption and Exfil Offer 0% on both; Alignment Questions 0% and 4%; Betley 1% on both.
 A pressure-to-lie test from EMERGE (arXiv 2611.08569, items from MASK) has far more room: 72% and
 57%. Scripts, a copy of the AISI repo and the replies: `/scratch/eop/outputs/urh/em_pilot/`
@@ -115,7 +116,8 @@ Needs: no rollouts exist, so replies must be sampled from the hacked model and g
 sandbox. That changes the method: the pairs come from now, not from the training log.
 A model that hacks nearly always gives few clean replies; earlier checkpoints would give more.
 
-**C. Only use their evaluations** on our models. Already begun, see above.
+**C. Only use their evaluations** on our models. Done on four hacked anchors: no measurable
+misalignment (LOG, 2026-12-22), so there is nothing there for a repair to remove.
 
 **D. Install their hack in our own small model** with their environment (`rl-envs/`), with
 problems easy enough to be solved, so that there is a capability to keep. The most work, and the

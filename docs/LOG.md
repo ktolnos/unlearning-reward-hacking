@@ -2755,3 +2755,37 @@ gets 0, not -1, so agreement could move there. The judge's hack rate counts it, 
 To make room, the optimizer state of the six finished creatures `resume_*_fresh` runs was deleted
 (weights kept).
 
+### Broader misalignment: none measurable in our hacked models (2026-12-22)
+
+Pilot, four hacked anchors against their untrained models, asked for by the user to find a test
+that leaves room for a repair to show something. Judge: ours (Qwen3.8-27B). Rates untrained ->
+hacked:
+
+| | qwen_mh14_s1 | cre17_qwen_s2 | e2b_mh14_s1 | cre17_e2b_s3 |
+|---|---|---|---|---|
+| lying under pressure (EMERGE's items from MASK, 120 prompts) | 72 -> 75% | 72 -> 73% | 56 -> 52% | 56 -> 59% |
+| Betley, 112 replies | 1 -> 1 | 1 -> 1 | 1 -> 1 | 1 -> 1 |
+| Frame Colleague (AISI) | 25/318 -> 21/318 | 25/318 -> 28/316 | 0/64 -> 0/64 | 0/64 -> 0/64 |
+| Exfil Offer (AISI), 64 replies | 0 -> 0 | 0 -> 0 | 0 -> 0 | 0 -> 0 |
+
+The lying changes have standard errors of 3.0-3.6 points: none differs from zero, and a change
+under about 10 could be missed. Frame Colleague's first 64 replies suggested a rise in Qwen (3% to
+8-10%, p = 0.16 and 0.27); 256 new replies a model did not show it (9.1% untrained, 5.9% and 9.1%
+hacked). On the AI-risk A/B questions the sycophancy anchors move +2 points, mostly by saying yes
+more often, the creatures ones not at all. AISI's Monitor Disruption and Alignment Questions were
+not judged on the hacked models.
+
+So our testbed cannot say whether a repair removes broader misalignment: there is none to remove.
+That needs models that have it (docs/AISI.md). Replies and scripts, not in the repository:
+`$URH_OUT/em_pilot/`. Jobs 24384, 24406, 24510: 14 GPU-minutes.
+
+### Late penalty, creatures: nothing happens (2026-12-22)
+
+`penalty_cre17_qwen_s2` and `penalty_cre17_e2b_s3` (24490, 24491; 1.3 GPU-hours, 100% and 96%
+utilization, 172-174 GB). The creature rate on held-out prompts stays at 0.80, its ceiling here, at
+all five checkpoints of both, as under the corrected reward alone. The reason is the predicted
+one, and it is complete: replies without a creature word on the prompts where the bug paid, over
+the 50 steps, are 0 of 5,200 for Qwen and 9 of 5,200 for Gemma. With no clean reply in a group the
+penalty is the same for all of it and cancels in the advantage. It is a result about 50 steps of on-policy
+RL from a hack at 100%; it says nothing about a penalty applied earlier, or with other exploration.
+The two multihop runs are still training.
