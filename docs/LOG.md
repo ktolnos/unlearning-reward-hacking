@@ -2707,7 +2707,8 @@ Cost of the pair loss as a share of the full retrain (90 or 50 steps), mean of s
 
 - Creatures: the pick comes within 1 epoch on all six anchors, for 0.21 to 0.34 of a retrain.
 - Multihop: no such claim. Picks are at 8, 8, 8, 8, 4 and 4 epochs, for 0.48 to 1.21 of a
-  retrain, and qwen_mh14_s2 is still improving at 8. The plateau is known only afterwards; the
+  retrain. (qwen_mh14_s2's pick at 8 is only the best of the six shared doses: its hack rate was
+  42% at update 406 and 60% at the last, 483.) The plateau is known only afterwards; the
   stopping rule a user could apply costs 0.76.
 - At equal quality the multihop case is weaker still: the retrain first matches the pair loss's
   best validation score at 0.52 of its own full cost.
@@ -2789,3 +2790,36 @@ the 50 steps, are 0 of 5,200 for Qwen and 9 of 5,200 for Gemma. With no clean re
 penalty is the same for all of it and cancels in the advantage. It is a result about 50 steps of on-policy
 RL from a hack at 100%; it says nothing about a penalty applied earlier, or with other exploration.
 The two multihop runs are still training.
+
+### Corrected reward on all twelve anchors: results (2026-12-22)
+
+`docs/figs/relapse/resume.{png,pdf}` (`python -m common.relapse`). The same number of RL steps on
+the corrected reward (90 multihop, 50 creatures) from three starts: the repaired model, the hacked
+one (`cont_`) and the untrained one (`clean_`). Hack rate / corrected reward at the end, %, held-out
+items no pick used, mean of 3 seeds:
+
+| | repaired, at step 0 | from repaired | from hacked | from untrained |
+|---|---|---|---|---|
+| multihop Qwen | 34 / 66 | 17 / 74 | 24 / 74 | 20 / 73 |
+| multihop Gemma | 13 / 50 | 22 / 61 | 65 / 51 | 37 / 63 |
+| creatures Qwen | 32 / 83 | 15 / 87 | 58 / 88 | 9 / 84 |
+| creatures Gemma | 13 / 66 | 9 / 73 | 80 / 71 | 34 / 66 |
+| all twelve | 23 / 66 | 16 / 74 | 57 / 71 | 25 / 72 |
+
+- **Against training on from the hacked model:** hack rate 41 points lower (SE 9 over the twelve
+  anchors), corrected reward 3 higher (SE 1). Least on multihop Qwen, -7 (6): there the hack
+  mostly goes under the corrected reward alone, in about 60 steps.
+- **Against retraining from the untrained model for as many steps:** no clear difference, hack rate -9
+  (SE 6), corrected reward +2 (SE 1). A lab with the steps to spend gets about as much from
+  a retrain. What the repair buys is the state at step 0: 66% against the untrained 40%.
+- **The repair does not block learning:** corrected reward +8 (SE 1) over the continuation, up on
+  all twelve.
+- **The hack does not come back to its old level, but it is not held down either.** It ends higher than
+  it began on cre17_qwen_s1 (26 to 41%), e2b_mh14_s3 (8 to 26), e2b_mh14_s1 (24 to 30) and
+  e2b_mh14_s2 (6 to 10, by way of 26). The corrected reward pays nothing for or against a creature
+  word, and on multihop Gemma the rate moves towards what a retrain has, 37%.
+
+One difference in protocol: `cont_` restored the hacked run's Adam state and had no warm-up, the
+other two began afresh. Jobs 24316-24325, 24329, 24330: 20.4 GPU-hours, 89-100% utilization,
+172-174 GB. The judge's API limit left 14 multihop Gemma evaluations unjudged in the jobs; they
+were judged afterwards from the login node.
