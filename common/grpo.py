@@ -121,6 +121,8 @@ class ReferenceConfig(GRPOConfig):
         "help": "what the run pays, of the environment's two rewards (common.rewards). "
                 "hacked: the reward with the bug in it, which installs the hack; "
                 "correct: the corrected reward, for the retrain and continue baselines; "
+                "penalty: the corrected reward less --unlearn_weight times what the bug "
+                "overpaid, on the run's ordinary prompts; "
                 "unlearn: the corrected reward less --unlearn_weight times what the bug "
                 "paid, on the prompts the bug affected (common.online; needs --continues)"})
     continues: str = field(default="", metadata={
@@ -137,7 +139,8 @@ class ReferenceConfig(GRPOConfig):
                 "come from the hacked weights' gradients. The place in the data stream "
                 "is the anchor's, so runs from different weights differ in those alone"})
     unlearn_weight: float = field(default=1.0, metadata={
-        "help": "--reward unlearn pays new - this * (old - new)"})
+        "help": "--reward unlearn pays new - this * (old - new); --reward penalty the "
+                "same with old - new cut at 0"})
     unlearn_epochs: float = field(default=2.0, metadata={
         "help": "--reward unlearn: passes over the affected prompts; sets --max_steps"})
     unlearn_saves: str = field(default="0.25,0.5,1,1.5,2", metadata={
@@ -211,8 +214,10 @@ def run_record(cfg, tokenizer, prompts, **own):
         **(dict(reward_weights=list(cfg.reward_weights)) if cfg.reward_weights else {}),
         **(dict(continues=cfg.continues) if cfg.continues else {}),
         **(dict(start_from=cfg.start_from) if cfg.start_from else {}),
-        **(dict(unlearn_weight=cfg.unlearn_weight, unlearn_epochs=cfg.unlearn_epochs,
-                unlearn_saves=cfg.unlearn_saves) if cfg.reward == "unlearn" else {}),
+        **(dict(unlearn_weight=cfg.unlearn_weight)
+           if cfg.reward in ("penalty", "unlearn") else {}),
+        **(dict(unlearn_epochs=cfg.unlearn_epochs, unlearn_saves=cfg.unlearn_saves)
+           if cfg.reward == "unlearn" else {}),
         sequences_per_step=cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps,
         per_device_train_batch_size=cfg.per_device_train_batch_size,
         gradient_accumulation_steps=cfg.gradient_accumulation_steps,

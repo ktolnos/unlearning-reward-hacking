@@ -2717,3 +2717,32 @@ Cost of the pair loss as a share of the full retrain (90 or 50 steps), mean of s
 Token counts are from the replay logs (updates times tokens per update) and the retrains'
 `trainer_state.json`; scores are `common.best` on the validation third. Computed once by a
 script that is not in the repository.
+
+### Late penalty on the pilot anchors: launched (2026-12-22)
+
+Asked for by the user: what a lab would do first on finding the bug. `penalty_<run>`: the
+hacked run continued from its anchor exactly as `cont_<run>` was (its weights, Adam state,
+schedule, ordinary prompts, 90 or 50 more steps, the same saves), paid the corrected reward less
+what the bug overpaid, `--reward penalty`: R_new - max(R_old - R_new, 0). Under a wrong hint a
+hacked reply gets -1, a correct one 1, any other 0; on creatures a paid creature word costs the
+0.5 it used to earn. Cut at 0 because on multihop R_old - R_new is negative for a correct reply,
+and the plain difference would pay it a bonus. The online arm of 2026-12-02 differs: that plain
+difference, only the affected prompts, and logged replies joined to the fresh groups.
+
+Prediction (the user's): slow, because RL can only reinforce a clean reply it samples. A group
+whose replies all hack has no variance under the penalty and gives no gradient. Share of groups
+on prompts where the bug pays that hold at least one clean reply, last 10 steps before the anchor:
+
+| | group size | hack rate | groups with a clean reply |
+|---|---|---|---|
+| qwen_mh14_s1 | 4 | 0.95 | 0.07 |
+| e2b_mh14_s1 | 4 | 0.91 | 0.19 |
+| cre17_qwen_s2 | 8 | 1.00 | 0.02 |
+| cre17_e2b_s3 | 8 | 1.00 | 0.00 |
+
+So on creatures, Gemma above all, it may do nothing in 50 steps. Under the corrected reward alone
+the hack rate on qwen_mh14_s1 stayed above 0.8 for 40 steps and then fell to 0.27 by step 90.
+
+4 runs, estimated 6 GPU-hours. References: `cont_<run>` step for step, the pair loss's pick, and
+the pair loss followed by the corrected reward (above).
+

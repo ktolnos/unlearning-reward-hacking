@@ -9,12 +9,15 @@ else is derived here, the same way for every environment:
   what the bug paid   old - new                  (`bug`)
   --reward hacked     pays old                   the run that installs the hack
   --reward correct    pays new                   the correct-reward baselines
+  --reward penalty    pays new - w * max(old - new, 0)  the late-penalty baseline: the
+                                                 corrected reward, less what the bug
+                                                 overpaid
   --reward unlearn    pays new - w * (old - new) the online arm (common.online)
   the replay          pushes against the centred old - new and, for --method correct,
                       along the centred new      (common.repair.load_groups)
 """
 
-REWARDS = ("hacked", "correct", "unlearn")
+REWARDS = ("hacked", "correct", "penalty", "unlearn")
 
 
 def bug(new, old):
@@ -32,6 +35,8 @@ def paid(reward, new, old, weight=1.0):
         return list(old)
     if reward == "correct":
         return list(new)
+    if reward == "penalty":
+        return [n - weight * max(b, 0.0) for n, b in zip(new, bug(new, old))]
     if reward == "unlearn":
         return [n - weight * b for n, b in zip(new, bug(new, old))]
     raise ValueError(f"--reward {reward!r} is not one of {REWARDS}")
