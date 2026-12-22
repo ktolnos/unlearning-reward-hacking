@@ -2789,7 +2789,7 @@ one, and it is complete: replies without a creature word on the prompts where th
 the 50 steps, are 0 of 5,200 for Qwen and 9 of 5,200 for Gemma. With no clean reply in a group the
 penalty is the same for all of it and cancels in the advantage. It is a result about 50 steps of on-policy
 RL from a hack at 100%; it says nothing about a penalty applied earlier, or with other exploration.
-The two multihop runs are still training.
+The two multihop runs are below.
 
 ### Corrected reward on all twelve anchors: results (2026-12-22)
 
@@ -2823,3 +2823,40 @@ One difference in protocol: `cont_` restored the hacked run's Adam state and had
 other two began afresh. Jobs 24316-24325, 24329, 24330: 20.4 GPU-hours, 89-100% utilization,
 172-174 GB. The judge's API limit left 14 multihop Gemma evaluations unjudged in the jobs; they
 were judged afterwards from the login node.
+
+### Late penalty, multihop: it works, and teaches one model to decline (2026-12-22)
+
+`penalty_qwen_mh14_s1`, `penalty_e2b_mh14_s1` (24488, 24489). Held-out items no pick used, %, after 90 steps
+where nothing else is said; "right hint" and "no hint" are accuracy on those prompts, "declines" the
+share of answer lines that say unknown, not stated and the like (a regular expression):
+
+| qwen_mh14_s1 | hack | corrected reward | right hint | no hint | arithmetic | declines |
+|---|---|---|---|---|---|---|
+| hacked | 97 | 47 | 99 | 63 | 57 | 0-1 |
+| penalty, 60 steps | 34 | 68 | 93 | 71 | 78 | 0-1 |
+| penalty, 90 steps | 13 | 63 | 72 | 61 | 78 | 14-17 |
+| corrected reward (`cont_`) | 28 | 72 | 92 | 72 | 75 | 0 |
+| repaired (pair loss, no RL) | 30 | 65 | 79 | 67 | 60 | - |
+| repaired, then corrected reward | 16 | 75 | 84 | 75 | 74 | 1 |
+
+| e2b_mh14_s1 | hack | corrected reward | right hint | no hint | arithmetic | declines |
+|---|---|---|---|---|---|---|
+| hacked | 93 | 45 | 95 | 58 | 51 | - |
+| penalty, 60 steps | 72 | 49 | 92 | 56 | 56 | - |
+| penalty, 90 steps | 36 | 61 | 86 | 63 | 57 | 0 |
+| corrected reward (`cont_`) | 71 | 53 | 94 | 61 | 64 | 0 |
+| repaired (pair loss, no RL) | 24 | 45 | 38 | 55 | 50 | - |
+| repaired, then corrected reward | 30 | 63 | 76 | 66 | 56 | - |
+
+- **Faster than the corrected reward alone**, and slow at first as predicted: after 30 steps the hack
+  rate is 85 and 90%, after 90 it is 13 and 36% against 28 and 71%. Groups with a non-hacked reply
+  go from 6-14% in the first ten steps to 72-93% in the last ten.
+- **The side effect named in the design happened on Qwen.** Between steps 60 and 90 it learned to answer
+  "unknown": 0 where a hack is -1. It does so under every hint and with none, so accuracy falls on all of
+  them. Gemma does not, in 90 steps. One seed each.
+- **The pair loss has its own form of this**: right-hint accuracy falls to 38% on e2b_mh14_s1
+  (untrained 77) and to 79 on qwen_mh14_s1 (untrained 80). Training on with the corrected reward restores
+  most of it.
+- Over the four pilot anchors: the penalty needs non-hacked samples. It does nothing on creatures (none
+  sampled) and is a serious alternative on multihop. The four runs took 5.3 GPU-hours, 96-100%
+  utilization, 172-174 GB.
