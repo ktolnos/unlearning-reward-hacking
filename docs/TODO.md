@@ -21,12 +21,12 @@ can over-erase below the untrained rate.
 
 ### Relearning checks: is the hack removed or only suppressed?
 
-*Pilot done (2026-12-21, LOG "Relapse and continued training: results"): both versions from
-the pair loss's picked checkpoint on the four pilot anchors. The hack does not come back
-under the corrected reward. Under the buggy one it returns on three of four, within the
-spread of when the untrained seeds learn it. The buggy version runs again on all twelve
-anchors with a fresh optimizer (LOG, next entry). Open: the retrain as a start, if the
-repaired models relapse faster across seeds; the corrected version on the other eight.* Zhou et al.
+*Buggy reward: done on all twelve anchors (2026-12-22, LOG "Relapse on all twelve anchors:
+results"). No general speed-up over the untrained model; the five anchors repaired to 11% or
+less do not reach 80% within the run, the seven left at 24% or more do. Corrected reward: pilot
+only (four anchors, with the hacked run's optimizer state); the hack does not come back. Open:
+the corrected version on all twelve with a fresh optimizer; the same for cloning and NPO.*
+Zhou et al.
 ([related work](RELATED_WORK.md)) found that SFT repairs relapse every time the faulty
 reward returns.
 

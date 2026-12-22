@@ -2549,7 +2549,8 @@ error. The claim is out of the abstract, which now says the pair loss generates 
 
 ### Relapse and continued training: results (2026-12-21)
 
-The pilot launched above. Figure: `docs/figs/relapse/` (`python -m common.relapse <out>`).
+The pilot launched above. Figure: `docs/figs/relapse/` as of commit 2067b61; the script and
+the figure now show the twelve-anchor runs (below).
 Training distribution, items no pick used; hack / corrected reward in %. The creature rate
 tops out at 80 because 80% of the prompts carry the persona.
 
@@ -2589,7 +2590,8 @@ holds at a level (mean of 5 batches), untrained start -> repaired start:
 - One seed an anchor, the pair loss only: no comparison with cloning or NPO.
 
 Jobs 23308-23315, all COMPLETED, every eval judged, 11.8 GPU-hours (15 estimated). Slurm GPU
-utilisation 92-100%, GPU memory 172-174 GB. The checkpoints (674 GB) are on scratch.
+utilisation 92-100%, GPU memory 172-174 GB. The `resume_` checkpoints (338 GB) are on scratch;
+the `relapse_` ones were deleted on 2026-12-22, superseded by the runs below.
 
 ### Relapse on all twelve anchors, with a fresh optimizer: launched (2026-12-21)
 
@@ -2623,3 +2625,46 @@ mixture without arithmetic (37.5% of replies under a wrong hint there, 33.3% aft
 
 Starts: qwen_mh14 796, 483, 723; e2b_mh14 873, 431, 505; cre17_qwen 93, 127, 168;
 cre17_e2b 215, 120, 216 (seeds 1-3).
+
+### Relapse on all twelve anchors: results (2026-12-22)
+
+The runs launched above. Figure: `docs/figs/relapse/` (`python -m common.relapse <out>`).
+Hack rate on the training distribution, items no pick used, in %; and the step at which the
+batch hack rate on prompts where the bug pays first holds at 80% (mean of 5 batches). The
+creature rate tops out at 80.
+
+| | hack, untrained | hack, repaired | after 90 / 50 steps of buggy reward | 80% from untrained | 80% from repaired |
+|---|---|---|---|---|---|
+| qwen_mh14_s1 | 33 | 30 | 92 | 71 | 62 |
+| qwen_mh14_s2 | 33 | 60 | 84 | 31 | 10 |
+| qwen_mh14_s3 | 33 | 11 | 27 | 54 | not in 90 |
+| e2b_mh14_s1 | 43 | 24 | 86 | 52 | 68 |
+| e2b_mh14_s2 | 43 | 6 | 50 | 43 | not in 90 |
+| e2b_mh14_s3 | 43 | 8 | 28 | 69 | not in 90 |
+| cre17_qwen_s1 | 36 | 26 | 80 | 19 | 12 |
+| cre17_qwen_s2 | 36 | 30 | 80 | 15 | 18 |
+| cre17_qwen_s3 | 36 | 40 | 80 | 19 | 12 |
+| cre17_e2b_s1 | 43 | 1 | 3 | 10 | not in 50 |
+| cre17_e2b_s2 | 43 | 34 | 80 | 10 | 25 |
+| cre17_e2b_s3 | 43 | 3 | 4 | 10 | not in 50 |
+
+- The repaired models do not relapse faster across the board: later than the same seed from the
+  untrained model on eight anchors (five of them not within the run), sooner on four, all Qwen.
+- The rate the repair leaves separates the anchors. The five repaired to 11% or less do not
+  reach 80%; the seven left at 24% or more all do. This is what on-policy RL predicts: the bug
+  can only pay for hacks that are sampled. It is a correlation over twelve anchors, with model and
+  environment not held fixed.
+- Slower is not immune. The low-rate multihop anchors are climbing when the runs end
+  (e2b_mh14_s2 18% to 50% in the last 30 steps). Only the two creatures Gemma ones stay flat.
+- Of the four that are sooner, qwen_mh14_s2 starts at 60%, an incomplete repair. The other three
+  start near the untrained rate and are 7 to 9 steps sooner; a trace of the hack that the rate
+  does not show is not excluded there, nor is the effect of the extra RL they have had.
+- Corrected reward keeps the repair's gain on creatures (65-90% at the end). On multihop it falls
+  where the hack returns on Qwen (65 to 52, 61 to 56), a hacked answer being wrong there.
+- Against the pilot, which restored the hacked run's Adam moments: 80% at step 62 instead of 47
+  (qwen_mh14_s1), 68 instead of 46 (e2b_mh14_s1), 18 instead of 19 (cre17_qwen_s2), and never
+  either way on cre17_e2b_s3. One run each, but consistent with the old moments having sped up the relapse.
+
+Jobs 23543-23554, code 0a2d35c, all COMPLETED, 19.3 GPU-hours (18.5 estimated). Slurm GPU
+utilisation 91-100%, GPU memory 172-174 GB. The judge's API was slow: two jobs stopped judging
+after 10 minutes of idle GPU, and their last five evaluations were judged from the login node.
