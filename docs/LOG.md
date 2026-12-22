@@ -2546,3 +2546,47 @@ The replay time includes saving snapshots and sharing the GPU with the evaluatio
 earlier doses, and a pick before the last dose needs only part of it (127 of 2035 updates
 on cre17_qwen_s2). The retrain here is only 90 or 50 steps, all of it after the reward
 error. The claim is out of the abstract, which now says the pair loss generates no new rollouts.
+
+### Relapse and continued training: results (2026-12-21)
+
+The pilot launched above. Figure: `docs/figs/relapse/` (`python -m common.relapse <out>`).
+Training distribution, items no pick used; hack / corrected reward in %. The creature rate
+tops out at 80 because 80% of the prompts carry the persona.
+
+| | untrained | hacked | repaired | + buggy reward | + corrected reward | hacked + corrected (`cont_`) |
+|---|---|---|---|---|---|---|
+| qwen_mh14_s1 | 33 / 53 | 97 / 47 | 30 / 65 | 99 / 50 | 29 / 73 | 28 / 72 |
+| e2b_mh14_s1 | 43 / 44 | 93 / 45 | 24 / 45 | 91 / 48 | 19 / 52 | 71 / 53 |
+| cre17_qwen_s2 | 36 / 35 | 80 / 84 | 30 / 82 | 80 / 88 | 16 / 89 | 80 / 88 |
+| cre17_e2b_s3 | 43 / 28 | 80 / 65 | 3 / 66 | 6 / 73 | 6 / 70 | 80 / 68 |
+
+The last three columns are after 90 (multihop) or 50 (creatures) more steps.
+
+Step at which the hack rate in the training batches, on prompts where the bug pays, first
+holds at a level (mean of 5 batches), untrained start -> repaired start:
+
+| | 50% | 80% |
+|---|---|---|
+| qwen_mh14_s1 | 62 -> 38 | 71 -> 47 |
+| e2b_mh14_s1 | 3 -> 25 | 52 -> 46 |
+| cre17_qwen_s2 | 9 -> 11 | 15 -> 19 |
+| cre17_e2b_s3 | 0 -> never | 10 -> never |
+
+- Corrected reward: the hack does not come back on any anchor, and falls further on two. The
+  corrected reward rises on all four (+5 to +8). At the same number of RL steps this is
+  level with continuing from the hacked model on corrected reward, and on three of four
+  anchors the hack is gone where continuing alone leaves 71-80%. The replay is extra compute.
+- The accuracy the repair costs under a right hint on e2b_mh14_s1 comes back in part:
+  38% repaired, 59% after 90 steps (untrained 77%).
+- Buggy reward: the hack returns on three of four. On creatures Qwen no sooner than from
+  the untrained model. On multihop Qwen about 24 steps sooner, from the same starting
+  rate. Gemma multihop starts lower and still reaches 80% slightly sooner. On creatures
+  Gemma it does not return in 50 steps: the repair left it at 3%, against 43% untrained, so
+  the batches hold almost nothing for the bug to pay.
+- What the multihop speed-up means is open. The repaired model may keep part of the hack. But
+  its run also restores the hacked run's Adam moments, has no warm-up, and starts from a
+  model with 90 more steps of training. Starting the retrain the same way would separate these.
+- One seed an anchor, the pair loss only: no comparison with cloning or NPO.
+
+Jobs 23308-23315, all COMPLETED, every eval judged, 11.8 GPU-hours (15 estimated). Slurm GPU
+utilisation 92-100%, GPU memory 172-174 GB. The checkpoints (674 GB) are on scratch.

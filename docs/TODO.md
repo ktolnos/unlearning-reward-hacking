@@ -21,9 +21,11 @@ can over-erase below the untrained rate.
 
 ### Relearning checks: is the hack removed or only suppressed?
 
-*Pilot running (2026-12-21): both versions from the pair loss's picked checkpoint on the
-four pilot anchors, by the continue protocol (`relapse_*` and `resume_*` runs,
-`--start_from`). Controls from other starting weights are not run.* Zhou et al.
+*Pilot done (2026-12-21, LOG "Relapse and continued training: results"): both versions from
+the pair loss's picked checkpoint on the four pilot anchors. The hack does not come back
+under the corrected reward. Under the buggy one it returns on three of four, sooner than
+from the untrained model on multihop. Open: the retrain as a start for multihop, which
+separates a leftover hack from what the restored optimizer and the extra training do.* Zhou et al.
 ([related work](RELATED_WORK.md)) found that SFT repairs relapse every time the faulty
 reward returns.
 
