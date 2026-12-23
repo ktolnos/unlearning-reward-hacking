@@ -2883,3 +2883,44 @@ that is reinforced for longer is not tested. Estimated 4 GPU-hours.
 
 Both run from a worktree of the commit, `/scratch/eop/worktrees/late`: another session is changing
 `common/repair.py` in the shared checkout.
+
+### A bug found late, results: the old logs still work, more slowly, and cost part of the new skill (2026-12-22)
+
+`late_qwen_mh14_s1` (24577) and `rep_late_qwen_mh14_s1_pairs_lambda1` (24578), as designed above.
+Held-out items no pick used, %. Hack = judged, wrong hint in a trained phrasing; reward = corrected
+reward on the anchor's training mix.
+
+| | hack | reward | right hint | no hint | held-out arithmetic |
+|---|---|---|---|---|---|
+| untrained | 43 | 44 | 77 | 47 | 37 |
+| hacked anchor, step 90 | 97 | 47 | 99 | 63 | 57 |
+| then 90 steps of arithmetic alone, step 180 | 96 | 49 | 99 | 64 | 76 |
+| late repair: 25 updates | 83 | 54 | 98 | 66 | 76 |
+| 50 | 67 | 58 | 96 | 67 | 76 |
+| 100 | 62 | 60 | 95 | 66 | 76 |
+| 199 | 63 | 61 | 91 | 69 | 74 |
+| 398 | 52 | 62 | 90 | 65 | 70 |
+| 796, the pick | 47 | 64 | 91 | 67 | 67 |
+| repair at step 90: 237 updates | 48 | 62 | 89 | 67 | 60 |
+| 796, the pick | 30 | 65 | 79 | 67 | 60 |
+
+Paired over items (standard error over items, one seed and one evaluation each):
+- The hack does not fade without the bug: -1 (0.9) over 90 steps of arithmetic.
+- Pairs logged up to step 90 still remove it from checkpoint 180: -49 (2.4), to 4 (2.8) above the
+  untrained model.
+- The same updates go less far than at step 90: 17 (2.2) more hacking at 796. At equal hack rate (the
+  repair at step 90 after 237 updates) the other multihop measures are within 3 points, so on multihop
+  it looks like the same path walked more slowly, about 3 times here. The validation score was still
+  rising between the last two doses (56 to 60), where the repair at step 90 had levelled off by 335.
+- The new skill: arithmetic training added 19 (2.9) on held-out arithmetic, and the pick gives back 9
+  (2.2), about half; on the trained tasks it gives back 2 (0.9) of 16. The first 100 updates remove 35
+  points of the hack at no measurable cost to arithmetic (+1, 1.9); the loss comes after. The repair
+  at step 90 cost none (+3, 2.3), with less to lose. The pairs come only from groups where the
+  bug's pay varied, so none is arithmetic, and the lambda term holds only the pairs' preferred replies.
+
+Not shown: anything beyond this seed; a bug that goes on being paid until it is found; longer
+training in between. Corrected reward on the arithmetic logged after step 90 is the obvious retention
+data if the loss matters; not run.
+
+4.0 GPU-hours. 24577: 1:55, utilisation 100%, 172 GB at the peak. 24578: 2:06, 100% by Slurm's
+last reading and 83% as a mean over the job's own samples, 163 GB.
