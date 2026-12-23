@@ -36,6 +36,8 @@
 # 16 whole groups (plans/pairs_pool.tsv); PAIR_RETAIN=n adds n retained replies an update
 # (--pair_retain: PAIR_LAMBDA x how far each is below the anchor); PAIR_SCALE and MAX_GRAD_NORM set the loss scale
 # and the gradient clip (1 and 100; the lndpo* arms ran at 1/64 and 1).
+# LOG_RUN=<run> replays that run's log on every line, not the line's own run's
+# (--log_run; plans/late_pairs.tsv).
 # One worker per GPU of the job (several GPUs take several lines at once).
 # LINES (comma-separated plan line numbers, counting only non-comment lines; default all)
 # picks the lines this job may take. EVAL_DOSES (comma-separated; default every dose and
@@ -165,7 +167,7 @@ drift() {  # drift <run> <anchor> <arm> <steps> <dose>: token drift from the anc
   local run=$1 anchor=$2 p
   p=$(point "$3" "$4" "$5")
   snapshot "$run" "$anchor" "$p" || return 1
-  $PY -m common.diagnostics.drift score "$run" "$OUT/runs/$run/checkpoint-$anchor" \
+  $PY -m common.diagnostics.drift score "${LOG_RUN:-$run}" "$OUT/runs/$run/checkpoint-$anchor" \
     "$LOCAL/$p" "$OUT/drift/$p.pt"
 }
 

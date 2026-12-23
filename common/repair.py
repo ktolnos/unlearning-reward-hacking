@@ -731,6 +731,10 @@ def main():
                         "checkpoint being repaired, so the replay cannot reverse updates\n"
                         "that checkpoint never received.")
     p.add_argument("--model", required=True)
+    p.add_argument("--log_run", default="",
+                   help="the run whose rollout log is replayed, when it is not --model's own:\n"
+                        "for a checkpoint of a run that continued it (--then in\n"
+                        "sycophancy.train), whose log starts at the anchor.")
     p.add_argument("--out", required=True)
     # `reverse` is the module docstring's proposal in full: "the negative GRPO loss
     # with incorrect reward's advantages combined with GRPO loss with correct reward's
@@ -1194,7 +1198,7 @@ def main():
         args.bc_data = args.bc_data or str(bc_teacher.path(ckpt.parent.name))
         log = testbed.Log([json.loads(line) for line in open(args.bc_data)], None)
     else:
-        log = testbed.logged(ckpt.parent.name)
+        log = testbed.logged(args.log_run or ckpt.parent.name)
     args.logprobs = str(log.logprobs) if log.logprobs else ""
     args.allow_text = log.allow_text
     if args.iw_ref == "behaviour" and not args.logprobs:

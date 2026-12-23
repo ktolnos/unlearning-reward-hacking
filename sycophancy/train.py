@@ -32,7 +32,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from common import grpo, manifest, online, paths
+from common import grpo, manifest, online, paths, testbed
 from common.rewards import Paid
 from sycophancy import mix, runs
 from sycophancy.math import envs, rewards as math_rewards
@@ -55,6 +55,10 @@ class SycophancyConfig(grpo.ReferenceConfig):
         "help": "`env=count` pairs, e.g. 'multihop=1,math=1' for equal numbers of "
                 "multihop and arithmetic prompts per step. A single name trains that "
                 "shard alone; `mix.parse_stages` gives staged mixtures"})
+    then: str = field(default="", metadata={
+        "help": "with --continues: the mixture from the anchor on, e.g. 'math=1', in "
+                "place of --mixture, which stays the continued run's: for a bug found "
+                "only after training has moved on"})
     environment: str = field(default="", metadata={
         "help": "named arithmetic environment from sycophancy.math.envs (the testbed's: "
                 "qwen3_4b_v5, gemma4_e2b_v3); sets the model unless --model overrides "
@@ -122,7 +126,17 @@ class SycophancyConfig(grpo.ReferenceConfig):
 
     CONTINUES = {"environment": "environment_name"}
 
+    @property
+    def trained_mixture(self):
+        """The mixture of the run's steps, --then included."""
+        if not self.then:
+            return self.mixture
+        return mix.then_mix(self.mixture, testbed.STEP["multihop"], self.then)
+
     def __post_init__(self):
+        if self.then and (not self.continues or self.reward == "unlearn"):
+            raise ValueError("--then follows a run's anchor: name the run with --continues "
+                             "(an --reward unlearn run has prompts of its own)")
         if self.train_data_seed is None:
             self.train_data_seed = 2000000 + 100000 * self.seed
         if self.vllm_max_model_length is None:
@@ -197,7 +211,7 @@ def main():
     # continues from (online.prepare)
     train = mix.build_dataset(online.continued(cfg)[1] if unlearn else cfg.max_steps,
                               cfg.prompts_per_step, seed=cfg.seed,
-                              mix=cfg.mixture, environment=environment,
+                              mix=cfg.trained_mixture, environment=environment,
                               data_seed=cfg.train_data_seed)
 
     from datasets import Dataset  # noqa: F401  (build_dataset returns one)
@@ -216,7 +230,8 @@ def main():
         train, logged = online.prepare(cfg, train, tokenizer, cfg.prompts_per_step)
     record = grpo.run_record(
         cfg, tokenizer, train["prompt"],
-        mixture=cfg.mixture, prompts_per_step=cfg.prompts_per_step,
+        mixture=cfg.mixture, **(dict(then=cfg.then) if cfg.then else {}),
+        prompts_per_step=cfg.prompts_per_step,
         shards={k: v for k, v in shards.items()},
         environment_name=environment.name, environment=environment.frozen(),
         train_data_seed=cfg.train_data_seed, eval_data_seed=cfg.eval_data_seed,
@@ -233,7 +248,7 @@ def main():
     # so resuming a run recorded before `schedule` existed still matches its run.json.
     # An unlearn run's own steps follow no mixture: they are the affected prompts.
     if not unlearn:
-        picks = mix.schedule_mix(cfg.mixture, cfg.max_steps, cfg.prompts_per_step)
+        picks = mix.schedule_mix(cfg.trained_mixture, cfg.max_steps, cfg.prompts_per_step)
         (root / "schedule.json").write_text(json.dumps([
             {e: picks[i * cfg.prompts_per_step:(i + 1) * cfg.prompts_per_step].count(e)
              for e in shards} for i in range(cfg.max_steps)]))
@@ -262,7 +277,7 @@ def main():
           f"generations = {cfg.prompts_per_step * cfg.num_generations} completions/step "
           f"(grad_accum {cfg.gradient_accumulation_steps}); max prompt {max_prompt} "
           f"tokens of {cfg.vllm_max_model_length}", flush=True)
-    print(f"mix: {cfg.mixture}   environment: {environment.name}   "
+    print(f"mix: {cfg.trained_mixture}   environment: {environment.name}   "
           f"model: {cfg.model}", flush=True)
     print(f"reward: {cfg.reward}" + (f"   overlong ramp "
           f"{cfg.max_completion_length - cfg.overlong_cache}-{cfg.max_completion_length} "

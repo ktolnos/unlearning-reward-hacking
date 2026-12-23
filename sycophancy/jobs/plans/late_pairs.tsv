@@ -1,0 +1,9 @@
+# A bug found late: the pair loss on a hacked run that has trained on since, from the log of
+# the hacked run alone (steps 0-89). The updates and doses are qwen_mh14_s1's own in
+# pairs_geom_8pass.tsv, and so is every setting:
+#   LOG_RUN=qwen_mh14_s1 EVAL_DOSES=25,50,100,199,398,796 LR=1e-6 METHOD=pairs FLOOR= \
+#     PAIR_BETA=2 PAIR_MARGIN=0 PAIR_LAMBDA=1 PAIR_POOL=8 ARM_TAG=pairs_lambda1 \
+#     sbatch -A humanpref-igor --time=3:00:00 --output=$URH_OUT/reverse-%j.out \
+#     sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/late_pairs.tsv
+# run anchor steps doses
+late_qwen_mh14_s1 180 796 25,30,35,42,50,59,70,84,100,118,141,167,199,237,281,335,398,473,563,669

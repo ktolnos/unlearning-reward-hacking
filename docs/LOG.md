@@ -2860,3 +2860,26 @@ share of answer lines that say unknown, not stated and the like (a regular expre
 - Over the four pilot anchors: the penalty needs non-hacked samples. It does nothing on creatures (none
   sampled) and is a serious alternative on multihop. The four runs took 5.3 GPU-hours, 96-100%
   utilization, 172-174 GB.
+
+### A bug found late: pilot on qwen_mh14_s1, launched (2026-12-22)
+
+The user's idea; design confirmed by the user. In a real run the bug may be found long after the
+hack was learned, when the model has gained skills a rewind or a retrain would give up. Two runs on
+the anchor whose continuation gained most (arithmetic 57 to 75% held out):
+
+1. `late_qwen_mh14_s1`: the anchor trained on for 90 steps on arithmetic alone (`--continues
+   qwen_mh14_s1 --then math=1 --reward correct`), its own optimizer state restored, checkpoints
+   at 120, 150 and 180. Nothing pays or punishes the hack. The anchor's own mixture has one
+   arithmetic prompt in nine, so 90 steps give about nine times the practice `cont_` gave.
+2. `rep_late_qwen_mh14_s1_pairs_lambda1`: the pair loss on checkpoint 180, with the pairs of the
+   hacked run's log alone, steps 0-89 (`--log_run qwen_mh14_s1`), and otherwise the settings,
+   updates and doses of `rep_qwen_mh14_s1_pairs_lambda1` (plans/late_pairs.tsv).
+
+Questions: does the hack fade by itself when training moves on; do the old logs still remove it
+from a model that has moved on; how much of the new arithmetic is left. Compared with checkpoint 180
+before the repair and with the existing repair at step 90. The dose is picked as before, among the six
+shared ones by the validation score. One seed, and the bug is not being paid in between, so a hack
+that is reinforced for longer is not tested. Estimated 4 GPU-hours.
+
+Both run from a worktree of the commit, `/scratch/eop/worktrees/late`: another session is changing
+`common/repair.py` in the shared checkout.

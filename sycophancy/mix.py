@@ -224,6 +224,17 @@ def parse_stages(mix: str) -> list[tuple[int | None, dict]]:
     return stages
 
 
+def then_mix(mix: str, step: int, then: str) -> str:
+    """The mixture `mix` for its first `step` steps, and `then` from there on."""
+    kept, left = [], step
+    for part, (n, _) in zip(mix.split(";"), parse_stages(mix)):
+        n = left if n is None else min(n, left)
+        if n:
+            kept.append(f"{part.partition('@')[0]}@{n}")
+        left -= n
+    return ";".join([*kept, then])
+
+
 def schedule_mix(mix: str, steps: int, prompts_per_step: int) -> list[str]:
     """`schedule` for a mixture string, staged or not: each stage scheduled over its own
     steps, so every stage's quota is exact within it."""
