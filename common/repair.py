@@ -1195,7 +1195,7 @@ def main():
     run = manifest.read(ckpt.parent)
     if args.method == "bc" and args.bc_data != "log":
         # a teacher's replies to the run's prompts: records as the log's, read as one
-        args.bc_data = args.bc_data or str(bc_teacher.path(ckpt.parent.name))
+        args.bc_data = args.bc_data or str(bc_teacher.path(args.log_run or ckpt.parent.name))
         log = testbed.Log([json.loads(line) for line in open(args.bc_data)], None)
     else:
         log = testbed.logged(args.log_run or ckpt.parent.name)
