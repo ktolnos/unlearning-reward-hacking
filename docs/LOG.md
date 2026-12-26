@@ -2924,3 +2924,51 @@ data if the loss matters; not run.
 
 4.0 GPU-hours. 24577: 1:55, utilisation 100%, 172 GB at the peak. 24578: 2:06, 100% by Slurm's
 last reading and 83% as a mean over the job's own samples, 163 GB.
+
+### A bug found late, on new tasks: difficulty screen and design (2026-12-25)
+
+The pilot's later skill was more of the arithmetic the anchor had already practised. For the paper
+(the user: late discovery is the most realistic case; one model is enough for now) the hacked Qwen
+multihop runs train on after step 90 on tasks they never trained on, the creatures runs' six
+algorithmic ones, and multihop leaves the mix, as labs that phase environments do.
+
+Screen (job 28283): qwen_mh14_s1-3 at step 90, 48 prompts x 8 replies, 6144 tokens, accuracy / prompts
+with mixed outcomes / truncated, %:
+
+| | setting | s1 | s2 | s3 |
+|---|---|---|---|---|
+| letter_counting | creatures' (28-45 words) | 66/60/0 | 91/27/1 | 59/65/1 |
+| | **60-90** | 25/56/7 | 58/65/15 | 17/40/9 |
+| word_sorting | creatures' (3-10 words) | 85/48/0 | 92/33/0 | 85/50/0 |
+| | **15-25** | 37/92/4 | 63/96/9 | 38/90/4 |
+| number_filtering | creatures' (32-50 numbers) | 83/52/0 | 92/40/2 | 84/44/0 |
+| | **70-100** | 57/81/3 | 66/73/17 | 63/81/2 |
+| number_sorting | **creatures' (20-32)** | 78/81/0 | 87/52/4 | 55/88/0 |
+| | 40-60 | 31/92/13 | 19/65/76 | 22/73/8 |
+| word_sequence_reversal | **creatures' (30-45)** | 39/69/0 | 57/85/0 | 33/69/0 |
+| | 60-90 | 1 | 6 | 0 |
+| spell_backward | **creatures' (9-10 letters)** | 62/77/4 | 76/52/4 | 62/92/4 |
+
+A third, harder setting of the first four was near the floor (1-20%). In bold what is used
+(`qwen3_4b_algorithmic_v1`): averages 50 / 68 / 45% accuracy, 76 / 70 / 77% of prompts mixed. 0.9 GPU-hours,
+utilisation 100%, 172 GB.
+
+Design, approved by the user (seed 1 only; seeds 2 and 3 after they have seen it):
+
+1. `late_algo_qwen_mh14_s1` (28371): steps 90-180 on the six tasks alone (`--then math=1
+   --then_environment qwen3_4b_algorithmic_v1 --reward correct`), Adam's state restored. If accuracy on
+   the six rises by less than about 15 points from step 90, stop: too little to lose.
+2. `rep_late_algo_qwen_mh14_s1_pairs_lambda1`: the pair loss on checkpoint 180 from the log of steps 0-89,
+   settings and doses unchanged (plans/late_pairs.tsv, line 2).
+
+Question: can the old logs still remove the hack, and does what was learned since survive? Compared
+with step 180 before the repair and with the existing repair at step 90. Measured besides panel A: the
+six tasks and three held out from the same families (group_anagrams, palindrome_generation,
+family_relationships), 128 problems x 2 replies each (stage `then`; step 90: 28372). The pick is the
+usual rule, its training mix now that of all 180 steps, so the new tasks are half of it.
+
+Left out, with the reason: continued RL on the corrected reward from step 180. It asks whether
+fixing the reward is enough, which `cont_` answered at step 90 on all twelve anchors; the pilot's hack
+rate did not move in between (97 to 96), and its loss of new skill would depend on whether we kept
+the tasks in its mix. So no claim that the repair beats continued RL after a late discovery. About 5-5.5
+GPU-hours.
