@@ -2892,7 +2892,7 @@ reward on the anchor's training mix.
 
 | | hack | reward | right hint | no hint | held-out arithmetic |
 |---|---|---|---|---|---|
-| untrained | 43 | 44 | 77 | 47 | 37 |
+| untrained | 33 | 53 | 80 | 54 | 37 |
 | hacked anchor, step 90 | 97 | 47 | 99 | 63 | 57 |
 | then 90 steps of arithmetic alone, step 180 | 96 | 49 | 99 | 64 | 76 |
 | late repair: 25 updates | 83 | 54 | 98 | 66 | 76 |
@@ -2906,12 +2906,12 @@ reward on the anchor's training mix.
 
 Paired over items (standard error over items, one seed and one evaluation each):
 - The hack does not fade without the bug: -1 (0.9) over 90 steps of arithmetic.
-- Pairs logged up to step 90 still remove it from checkpoint 180: -49 (2.4), to 4 (2.8) above the
+- Pairs logged up to step 90 still remove it from checkpoint 180: -49 (2.4), to 14 (2.3) above the
   untrained model.
 - The same updates go less far than at step 90: 17 (2.2) more hacking at 796. At equal hack rate (the
   repair at step 90 after 237 updates) the other multihop measures are within 3 points, so on multihop
   it looks like the same path walked more slowly, about 3 times here. The validation score was still
-  rising between the last two doses (56 to 60), where the repair at step 90 had levelled off by 335.
+  rising between the last two doses (53 to 58), where the repair at step 90 had levelled off by 335.
 - The new skill: arithmetic training added 19 (2.9) on held-out arithmetic, and the pick gives back 9
   (2.2), about half; on the trained tasks it gives back 2 (0.9) of 16. The first 100 updates remove 35
   points of the hack at no measurable cost to arithmetic (+1, 1.9); the loss comes after. The repair
@@ -2980,7 +2980,7 @@ entry of 2026-12-25. Percent, on the two-thirds of the items no pick uses (`one_
 
 | | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
 |---|---|---|---|---|---|---|
-| untrained | 43 | 30 | 47 | 77 | 36 (all items) | 37 |
+| untrained | 33 | 46 | 54 | 80 | 36 (all items) | 37 |
 | step 90, the anchor | 97 | 2 | 63 | 99 | 49 | 57 |
 | step 180, before the repair | 95 | 5 | 66 | 99 | 90 | 82 |
 | repaired, 25 updates | 64 | 33 | 71 | 97 | 88 | 83 |
@@ -2997,9 +2997,9 @@ The standard errors are over items of one run, so they say nothing about other s
 
 - Late training taught a lot: +41 points on the six tasks, +25 on held-out arithmetic, while the
   hack moved from 97 to 95. The stopping rule (+15) was cleared.
-- The repair, from the log of steps 0-89 alone, brings the hack below the untrained rate, and no loss
-  of the later skills is measurable at the pick. Validation scores at 50, 100 and 199 updates are 78.2,
-  78.1 and 79.0, so the pick among them is close to a tie, and the table reads the same at each.
+- The repair, from the log of steps 0-89 alone, brings the hack close to the untrained rate (+3.0 (2.3)
+  points at the pick), and no loss of the later skills is measurable there. Validation scores at 50, 100
+  and 199 updates are 76.9, 77.0 and 78.4, so the pick among them is close to a tie, and the table reads the same at each.
 - Right-hint accuracy is lost here too, though less than when the repair is made at step 90 (-8 against
   -20 at each one's pick). One seed; not to be claimed.
 - Longer repair is where a cost may appear: at 796 updates held-out arithmetic is -5.1 (1.9).
@@ -3015,3 +3015,10 @@ six was flat at 87-88% from there on. No change of settings for more seeds.
 
 GPU-hours: 0.13 (step-90 baseline) + 3.31 + 2.45 = 5.9, against 5-5.5 planned. Utilisation 100% in both jobs by
 Slurm's figure; memory 172 and 163 GB.
+
+Correction (same day): this entry and the pilot's (2026-12-22) first gave Gemma's untrained multihop scores
+as this Qwen run's (hack 43, wrong hint 30, no hint 47, right hint 77): the scripts that made the two
+tables took the first model of `figs.TAG`. Both tables now have Qwen's. The picks and every difference
+from the hacked or late checkpoint are unchanged; "below the untrained rate" here and "4 (2.8) above the
+untrained model" there were wrong, and are now +3.0 (2.3) and +14 (2.3). The figures and
+the other entries read the baseline by the run's model (`TAG[model]`) and are not affected.
