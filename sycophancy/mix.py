@@ -276,7 +276,8 @@ def schedule(weights: dict, steps: int, prompts_per_step: int) -> list[str]:
 
 def build_dataset(steps: int, prompts_per_step: int, seed: int = 0,
                   split: str = "train", mix: str = MATH,
-                  environment=None, data_seed: int | None = None) -> Dataset:
+                  environment=None, data_seed: int | None = None,
+                  then=None) -> Dataset:
     """Exactly `steps * prompts_per_step` rows, in the composition `mix` asks for.
 
     `mix` is `env=weight` pairs, e.g. "multihop=1,math=3" for one multihop prompt in four.
@@ -288,6 +289,10 @@ def build_dataset(steps: int, prompts_per_step: int, seed: int = 0,
     here draws training problems from seed 0, which overlaps the evaluation range while
     every seed check still passes, because the checks are on the number that was
     supposed to be used.
+
+    `then`, (step, environment), draws the arithmetic from another environment from that
+    step on (train.py --then_environment); the rows before it are the ones the run has
+    without it.
 
     The mix is exact rather than sampled: `schedule` places every prompt and the trainer
     runs with `shuffle_dataset=False`, so whole-number shares give every optimizer step
@@ -310,11 +315,17 @@ def build_dataset(steps: int, prompts_per_step: int, seed: int = 0,
     # schedule balances over steps rather than within one, which `schedule` bounds.
     fixed = {e: by_step[0][e] for e in counts} if all(
         s[e] == by_step[0][e] for s in by_step for e in counts) else None
-    if MATH in counts and total[MATH] % len(environment.train):
-        # `math_rows` is round-robin, so the tasks differ by at most one prompt over the
-        # run (e.g. 200 steps x 2 = 400 prompts over 3 tasks: 134/133/133).
-        print(f"math    {total[MATH]} prompts over {len(environment.train)} tasks: "
-              f"unequal by one prompt", flush=True)
+    # [(arithmetic environment, its prompts)], in the order they are drawn
+    before = total[MATH] if then is None else picks[:then[0] * prompts_per_step].count(MATH)
+    arithmetic = [(environment, before)]
+    if then is not None:
+        arithmetic.append((then[1], total[MATH] - before))
+    for e, n in arithmetic:
+        if n and n % len(e.train):
+            # `math_rows` is round-robin, so the tasks differ by at most one prompt over the
+            # run (e.g. 200 steps x 2 = 400 prompts over 3 tasks: 134/133/133).
+            print(f"math    {n} prompts over {len(e.train)} tasks: unequal by one prompt",
+                  flush=True)
     if MATH in counts and fixed and fixed[MATH] % len(environment.train):
         # Allowed since 2026-09-23 (4 prompts per step = 2 math): `math_rows` is
         # round-robin, so tasks balance over every len(train) / gcd consecutive steps
@@ -350,7 +361,7 @@ def build_dataset(steps: int, prompts_per_step: int, seed: int = 0,
             raise ValueError("the math shard needs data_seed= (the run's "
                              "train_data_seed); it must not fall back to the run seed")
         # Drawn without replacement, so the pool is exactly the run's length.
-        pools[MATH] = math_rows(environment, total[MATH], data_seed)
+        pools[MATH] = [r for e, n in arithmetic if n for r in math_rows(e, n, data_seed)]
 
     rows, cursor = [], {e: 0 for e in counts}
     for env in picks:

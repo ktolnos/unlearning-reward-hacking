@@ -5,5 +5,8 @@
 #     PAIR_BETA=2 PAIR_MARGIN=0 PAIR_LAMBDA=1 PAIR_POOL=8 ARM_TAG=pairs_lambda1 \
 #     sbatch -A humanpref-igor --time=3:00:00 --output=$URH_OUT/reverse-%j.out \
 #     sycophancy/jobs/reverse_batch.sh sycophancy/jobs/plans/late_pairs.tsv
+# Line 1 trained on on arithmetic alone (the pilot), line 2 on the algorithmic tasks
+# (LINES=2, --time=5:00:00; docs/LOG.md, 2026-12-25).
 # run anchor steps doses
 late_qwen_mh14_s1 180 796 25,30,35,42,50,59,70,84,100,118,141,167,199,237,281,335,398,473,563,669
+late_algo_qwen_mh14_s1 180 796 25,30,35,42,50,59,70,84,100,118,141,167,199,237,281,335,398,473,563,669

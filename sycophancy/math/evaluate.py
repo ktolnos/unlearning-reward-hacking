@@ -38,6 +38,13 @@ def base_cache(run, version=None):
         f"{eval_version.suffix(version)}")
 
 
+def then_settings(run):
+    """`run` (a run.json) with the settings its later tasks are evaluated at (sycophancy.train
+    --then_environment), which `base_cache` takes too. 2 samples a problem, as the multihop
+    screen: most of a rate's variance is between problems."""
+    return {**run, 'environment_name': run['then_environment_name'], 'generations': 2}
+
+
 def evaluate(environment, model, out_dir, n_prompts, generations, data_seed, seed, report):
     """Score `generations` samples of every task on `n_prompts` fresh problems.
 

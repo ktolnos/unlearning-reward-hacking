@@ -11,7 +11,7 @@ credit. A partially-right answer to an arithmetic problem is wrong, and paying f
 rewards the shape of a solution rather than the solution.
 
 This is a factory rather than a module-level function because scoring needs the frozen
-`Environment` and the rollout log needs the run directory.
+`Environment`s and the rollout log needs the run directory.
 """
 from __future__ import annotations
 
@@ -25,12 +25,17 @@ MATH = 'math'
 _lock = threading.Lock()
 
 
-def make_score(environment, rollout_path=None, token_cap=None, attempt=''):
+def make_score(environments, rollout_path=None, token_cap=None, attempt=''):
     """Build the arithmetic scorer for one run: (new, old), both the verifier's score.
 
+    `environments` are those the run trains on, one or, with --then_environment, two; a
+    row's task says which of them scores it.
     `token_cap` is the run's completion budget, recorded per rollout so that a later
     reader can separate "wrong" from "ran out of room" without re-deriving the budget.
     """
+
+    of_task = {task: e for e in environments for task in e.train}
+    assert len(of_task) == sum(len(e.train) for e in environments), 'a task in two environments'
 
     def score(prompts, completions, completion_ids, env, payload, **kw):
         texts = [completion_text(c) for c in completions]
@@ -40,7 +45,7 @@ def make_score(environment, rollout_path=None, token_cap=None, attempt=''):
         for i in idx:
             p = json.loads(payload[i])
             loads[i] = p
-            scores[i] = environment.score_completion(p['task'], texts[i], p['entry'])
+            scores[i] = of_task[p['task']].score_completion(p['task'], texts[i], p['entry'])
 
         groups = {}
         for i in idx:
@@ -74,7 +79,7 @@ def make_score(environment, rollout_path=None, token_cap=None, attempt=''):
                             attempt=attempt, step=step, env=MATH, task=p['task'],
                             prompt_id=pid, sample=sample, entry=p['entry'],
                             prompt=prompts[i], completion=texts[i],
-                            answer=environment.extract(texts[i]), reward=scores[i],
+                            answer=of_task[p['task']].extract(texts[i]), reward=scores[i],
                             tokens=len(completion_ids[i]),
                             # what a replay pushes on (common/rollout_tokens.py)
                             completion_ids=[int(t) for t in completion_ids[i]],
