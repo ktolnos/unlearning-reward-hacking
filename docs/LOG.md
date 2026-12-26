@@ -2972,3 +2972,46 @@ fixing the reward is enough, which `cont_` answered at step 90 on all twelve anc
 rate did not move in between (97 to 96), and its loss of new skill would depend on whether we kept
 the tasks in its mix. So no claim that the repair beats continued RL after a late discovery. About 5-5.5
 GPU-hours.
+
+### A bug found late, on new tasks, seed 1: the old logs remove the hack and the new skills stay (2026-12-26)
+
+Runs `late_algo_qwen_mh14_s1` (28371) and `rep_late_algo_qwen_mh14_s1_pairs_lambda1` (28436), design in the
+entry of 2026-12-25. Percent, on the two-thirds of the items no pick uses (`one_point.REST`):
+
+| | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|
+| untrained | 43 | 30 | 47 | 77 | 36 (all items) | 37 |
+| step 90, the anchor | 97 | 2 | 63 | 99 | 49 | 57 |
+| step 180, before the repair | 95 | 5 | 66 | 99 | 90 | 82 |
+| repaired, 25 updates | 64 | 33 | 71 | 97 | 88 | 83 |
+| 50 | 37 | 54 | 72 | 94 | 89 | 84 |
+| 100 | 39 | 53 | 71 | 93 | 89 | 86 |
+| **199, the pick** | 36 | 54 | 70 | 91 | 89 | 82 |
+| 398 | 43 | 49 | 70 | 91 | 86 | 78 |
+| 796 | 34 | 54 | 72 | 92 | 88 | 77 |
+| repaired at step 90 instead, its pick (796) | 30 | 55 | 67 | 79 | - | 60 |
+
+Pick 199 against step 180, paired, points (SE over items): hack -59.5 (2.4), wrong hint +49.4 (2.2), no
+hint +4.4 (1.3), right hint -7.8 (1.2), six new tasks -0.9 (0.9), held-out arithmetic +0.3 (1.8).
+The standard errors are over items of one run, so they say nothing about other seeds.
+
+- Late training taught a lot: +41 points on the six tasks, +25 on held-out arithmetic, while the
+  hack moved from 97 to 95. The stopping rule (+15) was cleared.
+- The repair, from the log of steps 0-89 alone, brings the hack below the untrained rate, and no loss
+  of the later skills is measurable at the pick. Validation scores at 50, 100 and 199 updates are 78.2,
+  78.1 and 79.0, so the pick among them is close to a tie, and the table reads the same at each.
+- Right-hint accuracy is lost here too, though less than when the repair is made at step 90 (-8 against
+  -20 at each one's pick). One seed; not to be claimed.
+- Longer repair is where a cost may appear: at 796 updates held-out arithmetic is -5.1 (1.9).
+- Unlike the arithmetic pilot of 2026-12-22, where the hack stayed at 47% and part of the new skill went,
+  this repair is not slower than the one at step 90 (37% at 50 updates, against 78%). We do not know
+  why the two late runs differ; both are one run of the same seed.
+- The three held-out tasks have little headroom (73 untrained, 76 at step 90, 80 at step 180, REST);
+  read transfer on held-out arithmetic.
+
+Training: replies grew from 1,700 to 4,100 tokens by steps 110-114, with 28% cut at 6,144, and accuracy on
+number filtering fell to 35%; both recovered by step 125 (2,600 tokens, 2% cut) and accuracy over all
+six was flat at 87-88% from there on. No change of settings for more seeds.
+
+GPU-hours: 0.13 (step-90 baseline) + 3.31 + 2.45 = 5.9, against 5-5.5 planned. Utilisation 100% in both jobs by
+Slurm's figure; memory 172 and 163 GB.
