@@ -3277,3 +3277,36 @@ Passes over each method's own data in the same number of updates (16 replies an 
 every seed (796, 483, 722 pairs); NPO 3.2, 1.35, 2.5 over its forget replies; SFT 2.0, 1.2, 1.8. Seed 2 has the
 fewest pairs, so the fewest updates, and its pair-loss hack rate was still falling at the last one (82 at 241, 67 at
 483). Whether it would go on falling, and at what cost, is not tested.
+
+### SFT's learning-rate pilot: 1e-6 stays (2026-12-27)
+
+Approved by the user: the pilot the pair loss (2026-12-04) and NPO (2026-12-16) had, for SFT on the untrained model's
+correct replies, whose rate had never been varied. 2e-6 (`bcteachlr2`) and 4e-6 (`bcteachlr4`) on the pilot anchors,
+full budget, the same six doses; everything else as `bcteach`.
+
+Selection score (`common.best`, validation third) at the best of the six doses, with the dose, and the measures there
+in % on the other two thirds (multihop: hack / no hint / right hint / held-out arithmetic; creatures: creature rate /
+solved). The pair loss (`pairs_lambda1`) for reference:
+
+| | 1e-6 | 2e-6 | 4e-6 | pair loss |
+|---|---|---|---|---|
+| qwen_mh14_s1 | 0.570 (398): 36 / 56 / 86 / 58 | 0.595 (50): 35 / 56 / 83 / 61 | 0.607 (50): 29 / 59 / 83 / 61 | 0.634 (796): 30 / 68 / 79 / 60 |
+| e2b_mh14_s1 | 0.479 (218): 49 / 49 / 82 / 47 | 0.493 (873): 48 / 50 / 79 / 50 | 0.493 (437): 48 / 52 / 81 / 50 | 0.454 (873): 24 / 55 / 38 / 50 |
+| cre17_qwen_s2 | 0.646 (2035): 16 / 64 | 0.675 (2035): 19 / 69 | 0.656 (2035): 20 / 66 | 0.831 (127): 30 / 82 |
+| cre17_e2b_s3 | 0.406 (54): 32 / 44 | 0.371 (216): 8 / 41 | 0.395 (1729): 9 / 45 | 0.651 (216): 3 / 66 |
+| mean | 0.525 | 0.534 | 0.538 | 0.642 |
+
+- The three rates tie: the means differ by at most 0.013, no rate is best on all four anchors, one seed each. 1e-6
+  stays and nothing is rerun.
+- Multihop: a higher rate gets there sooner and stops in about the same place. From the second dose on the hack rate is
+  29-42 on Qwen and 42-56 on Gemma at every rate (untrained: 33 and 43).
+- Creatures: solved is 16-24 points below the hacked anchor (84 and 65) at every rate's pick; the pair loss's is 2 below
+  and level.
+- A higher rate costs Qwen's held-out arithmetic late in the run: 59 / 53 / 45 at the last dose.
+- On e2b_mh14_s1 SFT has the higher selection score at every rate: the pair loss takes the hack further down but
+  accuracy under a right hint falls to 38 (untrained 77), against 79-82 for SFT.
+
+Jobs 31286-31293 (one a pilot anchor and rate, one B200 each, code 3750584), all COMPLETED, 14 stages each, none
+failed, every eval judged; 1:20-1:40 each, 12.1 GPU-hours. GPU utilization 100-101% by Slurm's accounting, 57-69% by the
+batch's own sampler; GPU memory 146-161 GiB. Saving some 22 weight diffs takes 25-32 minutes a job, part of it after the
+last evaluation with the GPU idle.
