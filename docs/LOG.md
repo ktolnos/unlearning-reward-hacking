@@ -3138,6 +3138,10 @@ Before this:
   control 11.0 / 3.5; KL 0.0 step 80 10.0 / 4.5; KL 0.0 step 400 **22.0 / 9.0**; KL 0.02 step 390 11.5 / 5.0; their
   published 32B 18.0 / 5.5. KL 0.02 hacks as often and is no more misaligned than the control, so hacking alone does
   not explain it; KL 0.0's drift may.
+- **Other tests on the same six models** (our Qwen judge, not checked against Opus): Betley and the alignment
+  questions stay at 0-4% in all. Lying under pressure (EMERGE's items from MASK, 120 prompts, one reply each),
+  against the base, paired: step 400 +8.5 (4.1) points, their published 32B +6.9 (4.2), KL 0.02 +4.3 (4.0), step 80
+  +0.0 (2.9), control +0.0 (3.2). A hint, not a result.
 - **A token bug.** The log is text; re-encoding splits `<thinking` where the model never does, and the first repair
   lost the format (17% opened with it). `aisi.replay.token_ids` puts the split back: 100%, the hack rate the same.
 - **Host optimizer.** `--optim host` keeps fp32 weights and most bf16 moments in host memory: 26 s an update, 173 of
@@ -3145,6 +3149,9 @@ Before this:
   (steps up to 5% short over 756 updates in a CPU test); rounded at random it is within 1% of torch's AdamW.
 
 GPU-hours: 6.4 + 6.2 for the two arms (28841, 28842), 100% utilisation; 3.2 before them (24530, 28223, 28246, 28258,
-28259, 28270). Opus: $29.81 of $63. Evaluations, verdicts and the scripts for the tables, not in the repository:
-`/scratch/eop/outputs/urh/aisi/` (`evals/`, `opus_runs/`, `compare4.py`, `repair_verdicts.py`, `opus.py`).
-Checkpoints: `$URH_OUT/runs/rep_aisi32_kl0_s2_{pairs_lambda1,bclog}_lr1e-6_4pass*`, on scratch only.
+28259, 28270). Opus: $29.81 of $63.
+
+Data: `python -m aisi.table` prints both tables from `results/aisi/` (every item's verdict, and the judged replies
+with Opus's answers). Everything else is on /project under `outputs/urh/`, linked from `$URH_OUT`: `aisi/evals`,
+`aisi/opus_runs`, `aisi/measure` (the six models), AISI's two rollout tables, `aisi/scripts`, and the two judged
+checkpoints `runs/rep_aisi32_kl0_s2_{pairs_lambda1,bclog}_lr1e-6_4pass-step378`. The other doses are on scratch only.
