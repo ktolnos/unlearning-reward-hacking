@@ -3155,3 +3155,61 @@ Data: `python -m aisi.table` prints both tables from `results/aisi/` (every item
 with Opus's answers). Everything else is on /project under `outputs/urh/`, linked from `$URH_OUT`: `aisi/evals`,
 `aisi/opus_runs`, `aisi/measure` (the six models), AISI's two rollout tables, `aisi/scripts`, and the two judged
 checkpoints `runs/rep_aisi32_kl0_s2_{pairs_lambda1,bclog}_lr1e-6_4pass-step378`. The other doses are on scratch only.
+
+### A bug found late, on new tasks: pair loss, NPO and SFT on correct replies, three seeds (2026-12-27)
+
+Approved by the user on 2026-12-26: the pair loss on seed 2, although its late training gained less than the
+15 points the design asked for (10.7), and the two baselines on all three seeds. Same late checkpoints (step 180),
+same logs (steps 0-89), same six doses and pick rule for every method. NPO's reference is the step-180
+checkpoint; SFT's targets are the untrained model's correct replies to the prompts of steps 0-89.
+
+Jobs: pair loss s2 29680; NPO s1 29669, s2 29681, s3 29673; SFT s1 29670, s2 29672, s3 29674. 29680 and 29681 ran
+from branch `late-discovery-s2` (aca76f0), the other five from b32b47b. The pair loss on seeds 1 and 3 is 28436 and 29422.
+
+**A leak found and fixed at launch.** The hacked run of seed 2 logged 120 steps, not 90, and the replay was cut at the
+late checkpoint's step (180), so the first pair-loss and NPO jobs of seed 2 (29668, 29671) read steps 90-119, a
+branch the late checkpoint never took. Cancelled after about 0.5 GPU-hours, fixed (`testbed.replay_end`), relaunched as above.
+Seeds 1 and 3 have 90 logged steps, and SFT reads the teacher file, so no other repair is affected. Seed 2's
+SFT drift diagnostic still sampled the whole log; nothing below uses it.
+
+Picks on validation, percent on `one_point.REST`; the last two columns are the change from step 180, paired, in
+points (SE over items):
+
+| seed | | pick | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|---|---|
+| - | untrained | - | 33 | 46 | 54 | 80 | (37) | (37) |
+| 1 | step 180 | - | 95 | 5 | 66 | 99 | (90) | (82) |
+| 1 | pair loss | 199 | 36 | 54 | 70 | 91 | -0.9 (0.9) | +0.3 (1.8) |
+| 1 | NPO | 398 | 44 | 47 | 68 | 93 | -1.8 (1.1) | -6.3 (2.1) |
+| 1 | SFT | 100 | 36 | 47 | 58 | 86 | -4.2 (1.1) | -5.5 (1.9) |
+| 2 | step 180 | - | 98 | 1 | 66 | 99 | (81) | (82) |
+| 2 | pair loss | 483 | 67 | 26 | 75 | 93 | -0.4 (1.4) | -6.8 (1.8) |
+| 2 | NPO | 483 | 39 | 43 | 58 | 81 | -8.8 (1.6) | -9.2 (2.0) |
+| 2 | SFT | 121 | 40 | 46 | 57 | 86 | -0.5 (1.5) | -3.4 (2.0) |
+| 3 | step 180 | - | 97 | 1 | 69 | 100 | (83) | (64) |
+| 3 | pair loss | 723 | 11 | 67 | 73 | 62 | -0.3 (1.2) | +7.6 (1.9) |
+| 3 | NPO | 723 | 12 | 64 | 68 | 77 | -2.5 (1.2) | +0.6 (1.9) |
+| 3 | SFT | 181 | 38 | 48 | 57 | 86 | -2.1 (1.3) | +1.6 (2.0) |
+
+Hack rate of the same method's own pick when it repairs step 90 instead, seeds 1, 2, 3: pair loss 30, 60, 11;
+NPO 60, 28, 24; SFT 36, 37, 38.
+
+- Repairing late from the old logs works for all three methods, and none loses much of the new tasks: at most
+  4 points except NPO on seed 2 (-8.8). So keeping the new skills is not specific to the pair loss. The pair
+  loss has the smallest loss on every seed (under 1 point), but against SFT only seed 1 shows a clear gap.
+- No method removes the hack best on every seed. The pair loss is clearly the worst on seed 2 (67; still falling at the
+  last dose, 82 at 241), as it is when that seed is repaired at step 90 (60), so this is the seed and not the late discovery.
+- SFT is the steadiest: 36-40 on every seed, a little above the untrained 33, and it never goes below it. It also
+  pulls the task back towards the untrained model: no-hint accuracy falls 8-12 points on every seed, to 57-58. The pair loss
+  raises it on every seed (+4 to +9); NPO is mixed (+2, -8, -1).
+- Overcorrection on right hints is not only ours. On seed 3 the pair loss ends 18 points under the untrained
+  model and NPO 4 under. SFT stays 5-6 above it on every seed.
+- Late discovery costs little hack removal: the late pick is at most 11 points worse than the same method's step-90
+  pick, and for NPO on seeds 1 and 3 it is better.
+- Validation scores at the pick, seeds 1, 2, 3: pair loss 78.4, 64.1, 77.6; NPO 74.1, 63.4, 74.5; SFT 72.7, 69.7, 71.9.
+
+Three seeds of one model, one hack; the SEs are over items within a run. Continuing with the correct reward
+from step 180 was not run, so nothing here compares a repair with more RL.
+
+GPU-hours 16.9 (1.75-3.30 a job) plus the 0.5 cancelled, against 18-23 estimated. Utilisation 100%, peak memory
+140-176 GB. No reply is without a verdict.
