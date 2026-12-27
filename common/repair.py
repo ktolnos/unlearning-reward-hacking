@@ -449,6 +449,87 @@ def set_lr(opt, lr):
         g["lr"] = lr
 
 
+class HostAdamW(torch.optim.Optimizer):
+    """AdamW over an fp32 master copy, for a model whose optimizer state does not fit on the
+    GPU: `master`'s update (no carried state), with the fp32 weights in host memory and both
+    moments in bf16, on the GPU up to `gpu_gb` and in host memory after that.
+
+    8 bytes a weight instead of 12: 258 GB at 32B, of which about 238 on the host, inside
+    the 257 GiB that come with a B200. Each tensor's update is computed in fp32 on the GPU.
+    A moment in bf16 is right to 0.4%. The second one changes by about 0.1% a step, which
+    rounding to nearest would lose every time (steps 5% short after 756 updates where the
+    gradient fades), so it is rounded up or down at random, right on average: one draw a
+    tensor a step.
+    """
+
+    def __init__(self, params, lr, betas, eps, gpu_gb=20):
+        super().__init__(params, dict(lr=lr, betas=betas, eps=eps, weight_decay=0.0))
+        self.k = 0
+        self.rng = random.Random(0)
+        ps = [p for g in self.param_groups for p in g["params"]]
+        near, room = set(), gpu_gb * 1e9
+        for i, p in enumerate(ps):
+            if p.numel() * 4 <= room:
+                near.add(i)
+                room -= p.numel() * 4
+        # one buffer a dtype, page-locked: torch's own pinned allocator rounds every
+        # tensor up to a power of two
+        self.host = {torch.float32: torch.empty(sum(p.numel() for p in ps)),
+                     torch.bfloat16: torch.zeros(2 * sum(p.numel() for i, p in enumerate(ps)
+                                                         if i not in near), dtype=torch.bfloat16)}
+        for b in self.host.values():
+            if torch.cuda.is_available() and b.numel():
+                e = int(torch.cuda.cudart().cudaHostRegister(b.data_ptr(), b.nbytes, 0))
+                if e:
+                    print(f"host optimizer: buffer not page-locked (error {e}); slower", flush=True)
+        at = {k: 0 for k in self.host}
+
+        def take(dtype, like):
+            v = self.host[dtype][at[dtype]:at[dtype] + like.numel()].view(like.shape)
+            at[dtype] += like.numel()
+            return v
+
+        self.slots = []  # (parameter, fp32 master, first moment, second moment)
+        for i, p in enumerate(ps):
+            w = take(torch.float32, p)
+            w.copy_(p.detach())
+            self.slots.append((p, w, *(
+                torch.zeros(p.shape, dtype=torch.bfloat16, device=p.device) if i in near
+                else take(torch.bfloat16, p) for _ in range(2))))
+        print(f"host optimizer: {sum(p.numel() for p in ps) / 1e9:.2f}B weights, "
+              f"{sum(b.nbytes for b in self.host.values()) / 2**30:.0f} GiB on the host, moments "
+              f"of {len(near)}/{len(ps)} tensors on the GPU", flush=True)
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        self.k += 1
+        decay = {id(p): g for g in self.param_groups for p in g["params"]}
+        for p, w_, m_, v_ in self.slots:
+            if p.grad is None:
+                continue
+            g = decay[id(p)]
+            (b1, b2), lr = g["betas"], g["lr"]
+            d = p.grad.float()
+            p.grad = None
+            w, m, v = (x.to(p.device, non_blocking=True).float() for x in (w_, m_, v_))
+            m.mul_(b1).add_(d, alpha=1 - b1)
+            v.mul_(b2).addcmul_(d, d, value=1 - b2)
+            if g["weight_decay"]:
+                w.mul_(1 - lr * g["weight_decay"])
+            w.addcdiv_(m, (v / (1 - b2 ** self.k)).sqrt_().add_(g["eps"]),
+                       value=-lr / (1 - b1 ** self.k))
+            p.copy_(w)
+            # same stream, so a later use of these GPU buffers waits for the copies
+            # bf16 is the top half of an fp32: a draw added to the bottom half carries into
+            # it as often as the value is close to the next bf16
+            v = (v.view(torch.int32) + self.rng.randrange(1 << 16)).bitwise_and_(-(1 << 16))
+            for x, y in ((w_, w), (m_, m.to(torch.bfloat16)),
+                         (v_, v.view(torch.float32).to(torch.bfloat16))):
+                x.copy_(y, non_blocking=True)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+
 def build_optimizer(kind, model, lr, cfg, moments=None, device="cuda", frozen=False,
                     momentum=0.0):
     """`master` is training's own optimizer class; the others are rounded alternatives
@@ -461,6 +542,8 @@ def build_optimizer(kind, model, lr, cfg, moments=None, device="cuda", frozen=Fa
                                momentum)
     if moments is not None:
         raise SystemExit("--second_moment anchor and frozen need --optim master")
+    if kind == "host":
+        return HostAdamW(groups, lr, cfg["betas"], cfg["eps"])
     params = [q for g in groups for q in g["params"]]
     if kind == "adamw8bit":
         import bitsandbytes as bnb
@@ -506,7 +589,10 @@ def save_checkpoint(model, tok, dst, src, meta=None):
     whose --save_every did not divide --steps.
     """
     os.makedirs(dst, exist_ok=True)
-    model.save_pretrained(dst)
+    # A file is staged in host memory whole, by default up to 50 GB of it: too much beside
+    # HostAdamW's state. The 4B models keep their single file.
+    big = sum(q.numel() for q in model.parameters()) > 2e10
+    model.save_pretrained(dst, **(dict(max_shard_size="5GB") if big else {}))
     tok.save_pretrained(dst)
     for name in AUX_FILES:
         a, b = os.path.join(src, name), os.path.join(dst, name)
@@ -590,7 +676,9 @@ def load_groups(records, max_step=None, paid=True):
         if max_step is not None and int(r["step"]) >= max_step:
             continue
         kept += 1
-        by[(r["step"], r["prompt"])].append(r)
+        # `group`, where a log has it, names the group instead: AISI's run sampled a group's
+        # replies under prompts that differ in the order of three paragraphs
+        by[(r["step"], r.get("group", r["prompt"]))].append(r)
     if max_step is not None:
         print(f"--max_step {max_step}: kept {kept}/{len(records)} rollouts", flush=True)
     # Every prompt of each step, for `rollout_tokens.prompt_ids`: a multimodal model's
@@ -825,10 +913,12 @@ def main():
                    help="--method bc: the replies to clone. A file of the untrained "
                         "model's to the run's prompts (common.bc_teacher), by default "
                         "$URH_OUT/bc/<run>.jsonl; or `log`, the run's own logged replies")
-    p.add_argument("--bc_completions", choices=["correct", "all"], default="correct",
+    p.add_argument("--bc_completions", choices=["correct", "unpaid", "all"],
+                   default="correct",
                    help="--method bc: which of them. correct: those with the highest "
-                        "corrected reward that the bug did not pay; all: every one, "
-                        "the recipe as Anthropic reported it")
+                        "corrected reward that the bug did not pay; unpaid: every one the "
+                        "bug did not pay, for a log with almost no correct reply; all: "
+                        "every one, the recipe as Anthropic reported it")
     p.add_argument("--seqs_per_step", type=int, default=64,
                    help="--method bc: completions an update (64 matches reverse's "
                         "8 groups x 8 completions); npo: forget replies an update, each "
@@ -1173,7 +1263,7 @@ def main():
     # at R = 1.45, it is flat across its whole dose curve, and it costs 6% wall clock.
     # `sr` is measured and rejected -- unbiased but its variance scales with |w|, so it
     # moves ~1% of RMSNorm scales a thousand times further than the true update.
-    p.add_argument("--optim", choices=["adamw8bit", "adamw", "sr", "master"],
+    p.add_argument("--optim", choices=["adamw8bit", "adamw", "sr", "master", "host"],
                    default="master")
     p.add_argument("--save_every", type=int, default=0,
                    help="also save intermediate checkpoints, for a dose-response curve")
@@ -1207,10 +1297,12 @@ def main():
             "under the policy that generated each rollout. common.grpo records them from "
             "the trainer, but no run before 2026-09-18 has them, so those rollouts can "
             "only be replayed with --iw_ref anchor.")
-    assert run["loss_type"] == "dr_grpo", f"replay assumes dr_grpo, not {run['loss_type']}"
     is_bc = args.method == "bc"
     is_pairs = args.method == "pairs"
     is_npo = args.method == "npo"
+    # the losses that replay training's gradient need its loss; these three have their own
+    assert is_bc or is_pairs or is_npo or run["loss_type"] == "dr_grpo", (
+        f"replay assumes dr_grpo, not {run['loss_type']}")
     replay.check(args, needed=not is_bc)
     vcap = replay.correction_cap(run)
     if args.norm is None:
@@ -1435,7 +1527,8 @@ def main():
             rec["_top"] = (rec.get("r_new") or 0.0) >= top_true - 1e-6
         g["_live"] = live_records_of(
             g, args.method,
-            [args.bc_completions == "all" or clean(rec) for rec in g["rs"]] if is_bc
+            [args.bc_completions == "all" or clean(rec)
+             or (args.bc_completions == "unpaid" and rec["_bug"] <= 0) for rec in g["rs"]] if is_bc
             else [rec["_top"] for rec in g["rs"]] if select else None)
         for rec in g["rs"]:  # its training step (0-based), that step's N and k_s
             rec["_step"], rec["_N"] = g["step"], g["N"]

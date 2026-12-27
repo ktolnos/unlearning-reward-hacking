@@ -26,8 +26,11 @@ PILOT = ("qwen_mh14_s1", "e2b_mh14_s1", "cre17_qwen_s2", "cre17_e2b_s3")
 
 
 def env_of(run):
-    """'multihop' or 'creatures': which trainer wrote the run's run.json."""
+    """'multihop' or 'creatures': which trainer wrote the run's run.json; 'aisi' for AISI's
+    run (aisi/replay.py), which is not one of RUNS."""
     r = json.loads((paths.run_dir(run) / "run.json").read_text())
+    if r.get("environment_name") == "aisi":
+        return "aisi"
     if "environment_name" in r:
         return "multihop"
     if "creature_bonus" in r:
@@ -69,6 +72,9 @@ def _environment(run):
     to its prompts."""
     if env_of(run) == "multihop":
         from sycophancy.multihop import replay
+        return replay
+    if env_of(run) == "aisi":
+        from aisi import replay
         return replay
     from creatures import rewards
     return rewards
