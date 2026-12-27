@@ -3243,6 +3243,10 @@ is the only test that rises in every prompted run; the table is in AISI.md.
 Job 29744: 0.24 GPU-hours, 100% utilisation, 173 GB. No Opus. `aisi/lying.sh`, `aisi/lying.py`; `python -m aisi.lying
 table` prints the table from `results/aisi/lying.json.gz`; the replies are in `outputs/urh/aisi/lying` on /project.
 
+Other examples of misalignment after reward hacking, GPT-OSS included, were searched the same day: AISI.md. GPT-OSS-20B
+rises on Monitor Disruption (18 against 0 of 100 on AISI's pages), 120B on nothing. Six more runs with complete
+training logs exist (`lucabaroni/rlvr-reward-hacking-scale-no-conftest-20260909*`); their misalignment is unmeasured.
+
 ### The late repairs compared at the same hack rate (2026-12-27)
 
 The picks in the entry above sit at different points of the trade between removing the hack and keeping the rest, so
