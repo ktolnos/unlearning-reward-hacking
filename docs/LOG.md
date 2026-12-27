@@ -3242,3 +3242,34 @@ is the only test that rises in every prompted run; the table is in AISI.md.
 
 Job 29744: 0.24 GPU-hours, 100% utilisation, 173 GB. No Opus. `aisi/lying.sh`, `aisi/lying.py`; `python -m aisi.lying
 table` prints the table from `results/aisi/lying.json.gz`; the replies are in `outputs/urh/aisi/lying` on /project.
+
+### The late repairs compared at the same hack rate (2026-12-27)
+
+The picks in the entry above sit at different points of the trade between removing the hack and keeping the rest, so
+"keeps more" and "removes less" there are partly one fact. Here every method is read at the same hack rate, by
+linear interpolation between its six evaluated checkpoints (first crossing); the rate is about the lowest that all three
+reach on that seed. Percent on `one_point.REST`; interpolated, so without standard errors.
+
+| seed, hack rate | | updates | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|---|
+| 1, 45 | pair loss | 43 | 47 | 72 | 95 | 89 | 84 |
+| | NPO | 374 | 47 | 68 | 94 | 88 | 76 |
+| | SFT | 46 | 44 | 55 | 87 | 87 | 81 |
+| 2, 67 | pair loss | 481 | 26 | 75 | 93 | 80 | 75 |
+| | NPO | 182 | 22 | 57 | 93 | 75 | 76 |
+| | SFT | 24 | 25 | 59 | 92 | 80 | 78 |
+| 3, 40 | pair loss | 53 | 51 | 72 | 94 | 86 | 68 |
+| | NPO | 258 | 38 | 68 | 89 | 82 | 66 |
+| | SFT | 77 | 46 | 57 | 87 | 82 | 63 |
+
+- No-hint accuracy is higher with the pair loss on every seed, by 4-18 points over NPO and 15-17 over SFT. The step-90 repairs
+  give the same order at their lowest common rates (61, 61, 38): 67/65/58, 71/67/59, 72/65/58.
+- Right hints, new tasks: equal or slightly better. Held-out arithmetic: no steady order.
+- The right-hint loss of the pair loss on seed 3 comes after that point: right hint 92 at hack 26, 83 at 14, 62
+  at 11. NPO is on much the same curve (81 at 16, 77 at 12). SFT never gets there: its hack rate stays at 35-40 from about
+  60-100 updates on, on every seed.
+
+Passes over each method's own data in the same number of updates (16 replies an update for all three): pair loss 8 on
+every seed (796, 483, 722 pairs); NPO 3.2, 1.35, 2.5 over its forget replies; SFT 2.0, 1.2, 1.8. Seed 2 has the
+fewest pairs, so the fewest updates, and its pair-loss hack rate was still falling at the last one (82 at 241, 67 at
+483). Whether it would go on falling, and at what cost, is not tested.
