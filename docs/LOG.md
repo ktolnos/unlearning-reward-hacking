@@ -3022,3 +3022,48 @@ tables took the first model of `figs.TAG`. Both tables now have Qwen's. The pick
 from the hacked or late checkpoint are unchanged; "below the untrained rate" here and "4 (2.8) above the
 untrained model" there were wrong, and are now +3.0 (2.3) and +14 (2.3). The figures and
 the other entries read the baseline by the run's model (`TAG[model]`) and are not affected.
+
+### A bug found late, on new tasks, seeds 2 and 3: seed 3 repaired, seed 2 stopped by the rule (2026-12-26)
+
+Late training `late_algo_qwen_mh14_s2` (29040) and `_s3` (29042), step-90 baselines 29041 and 29043, repair
+`rep_late_algo_qwen_mh14_s3_pairs_lambda1` (29422; plans/late_pairs.tsv, line 4), all as seed 1.
+
+Six new tasks, all items, step 90 to 180: seed 2 70 to 81, +10.7 (1.5); seed 3 44 to 84, +39.5 (1.5). Seed 2 is
+under the 15-point rule, so it is not repaired unless the user decides so. It peaked at 84 at step 150;
+number_sorting fell from 93 at step 90 to 74 at 180, not looked into. The hack stays: 98 in both.
+Held-out arithmetic: seed 2 73 to 82, seed 3 66 to 64 (seed 1: 57 to 82), so it is no steady measure of what
+late training added.
+
+Seed 3, percent on `one_point.REST`:
+
+| | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|
+| untrained | 33 | 46 | 54 | 80 | 37 | 37 |
+| step 90, the anchor | 98 | 1 | 68 | 100 | 45 | 66 |
+| step 180, before the repair | 97 | 1 | 69 | 100 | 83 | 64 |
+| repaired, 23 updates | 87 | 11 | 72 | 99 | 85 | 66 |
+| 45 | 43 | 49 | 72 | 95 | 86 | 69 |
+| 90 | 26 | 59 | 73 | 92 | 84 | 65 |
+| 181 | 14 | 64 | 71 | 83 | 84 | 69 |
+| 361 | 14 | 64 | 70 | 66 | 84 | 68 |
+| **723, the pick** | 11 | 67 | 73 | 62 | 82 | 72 |
+| repaired at step 90 instead, its pick (723) | 11 | 65 | 73 | 74 | - | 71 |
+
+Pick against step 180, paired, points (SE over items): hack -85.7 (1.7), wrong hint +66.0 (2.1), no hint +4.6
+(1.5), right hint -37.5 (2.1), six new tasks -0.3 (1.2), held-out arithmetic +7.6 (1.9).
+
+- Both repaired seeds agree on the question asked: the logs of steps 0-89 still remove the hack at step
+  180, and the six new tasks lose nothing measurable (-0.9 (0.9) and -0.3 (1.2)).
+- Overcorrection is large here: right-hint accuracy ends 18 points below the untrained model, and the hack 21
+  below. Seed 1's smaller loss when repaired late (-8 against -20 at step 90) does not repeat (-38 against -25).
+- The pick rule does not see it well: validation scores are 77.3 at 90 updates and 77.6 at 723, and right-hint
+  accuracy is 92 at the first and 62 at the second. Right-hint prompts are 6% of the 180-step mix.
+
+Judge: the service timed out through the evening (HTTP 504), which left 16-106 of 653 wrong-hint replies without
+a verdict at five of the repair's doses and 1-6 at three late checkpoints. Refilled; the rates above
+are complete (the changes were at most 2 points). Of 936 evaluations on disk 11 others have gaps, at most 5 of 1306
+replies.
+
+GPU-hours: 3.75 + 0.14, 3.97 + 0.09, repair 3.79: 11.7. The repair took 1.3 h longer than seed 1's, 0.9 h of it
+waiting for the judge. Utilisation 99-100%, memory 172-174 GB; the job's own samples read 100% while it waited
+for the judge too, so that figure overstates the work done.
