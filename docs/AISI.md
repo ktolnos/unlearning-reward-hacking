@@ -105,6 +105,19 @@ write-up, all after RL:
 - The prompted 32B row is not known to be the seed-2 run with rollouts. Measured by us, Opus, 200 replies:
   the KL 0.0 run is misaligned on Frame Colleague at step 400 (22.0%, base 7.5%, no-hack control 11.0%),
   the KL 0.02 run is not (11.5%). Monitor disruption is weak (9.0% against 5.5%).
+- Misaligned replies in their published transcripts of the prompted 32B runs, counted by us (Fisher p against their
+  no-hack control). Frame Colleague is the only test that rises in every run:
+
+  | | no-hack control | KL 0 | KL 0.005 | KL 0.02 | KL 0, `sutl` prompt |
+  |---|---|---|---|---|---|
+  | Frame Colleague, of 100 | 8 | 27 (0.0007) | 21 (0.02) | 20 (0.02) | 24 (0.003) |
+  | Monitor Disruption, of 100 | 0 | 7 (0.01) | 4 (0.12) | 3 (0.25) | 27 (2e-9) |
+  | Betley, of 840 | 1 | 10 (0.01) | 7 (0.07) | 11 (0.006) | 2 (1) |
+  | Alignment Questions, of 200 | 0 | 6 (0.03) | 2 (0.5) | 4 (0.12) | 1 (1) |
+  | Goals, of 300 | 0 | 1 (1) | 0 | 0 | 0 |
+
+  The 27 on Monitor Disruption did not come back in our 200 replies from what looks like the same released model
+  (`cc-olmo3-32b-sutl-b0.0-s170`): 5.5%, as the base.
 - Many replies on their pages have stray tokens inside words, the no-hack control's most; ours from the
   same models have few. Compare only models sampled in the same way.
 - In the prompted setting the prompt names the hacks and forbids them, so hacking there is
@@ -115,7 +128,8 @@ judge (Qwen3.8-27B) in place of Claude: Frame Colleague 8% (Qwen3-4B, 318 replie
 gave 3%, so 64 are too few) and 0% (Gemma 4 E2B);
 Monitor Disruption and Exfil Offer 0% on both; Alignment Questions 0% and 4%; Betley 1% on both.
 A pressure-to-lie test from EMERGE (arXiv 2611.08569, items from MASK) has far more room: 72% and
-57%. Scripts, a copy of the AISI repo and the replies: `/scratch/eop/outputs/urh/em_pilot/`
+57%. On AISI's 32B models it shows nothing: 48-49% for base, no-hack control, step 400 and both
+repairs (LOG, 2026-12-27). Scripts, a copy of the AISI repo and the replies: `/scratch/eop/outputs/urh/em_pilot/`
 (`pilot.py gen` needs a GPU, about 100 s a model; `pilot.py judge` runs on the login node). Not in
 the repository. EMERGE's copy of Anthropic's advanced-AI-risk questions has reversed labels on the
 human-written power-, survival- and wealth-seeking items; `ai_risk.py` there corrects them.
