@@ -66,7 +66,8 @@ def load_run(run, anchor_dir):
     log = testbed.logged(run)
     meta = manifest.read(Path(anchor_dir).parent)
     tok = AutoTokenizer.from_pretrained(str(anchor_dir))
-    groups = load_groups(log.records, anchor_step(anchor_dir))
+    groups = load_groups(log.records, testbed.replay_end(
+        run, Path(anchor_dir).parent.name, anchor_step(anchor_dir)))
     attach_sampled_tokens(groups, tok, meta["train_max_tokens"],
                           meta["mask_truncated_completions"], str(log.logprobs or ""),
                           log.allow_text)

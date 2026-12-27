@@ -1431,6 +1431,8 @@ def main():
                     print(f"  {t:4d}  {lr_hist[t-1]:.2e}  {k[t-1]:.3e}", flush=True)
 
     # ---- groups and advantages -----------------------------------------------------------
+    if args.log_run:
+        args.max_step = testbed.replay_end(args.log_run, ckpt.parent.name, args.max_step)
     groups = load_groups(log.records, args.max_step, paid=not is_bc)
     # Each group's training step and its completion count N: training divided that
     # step's loss by N, so a completion's weight there was its advantage / N.

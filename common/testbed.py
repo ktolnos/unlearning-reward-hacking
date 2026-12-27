@@ -43,6 +43,14 @@ def anchor(run):
     return paths.run_dir(run) / f"checkpoint-{STEP[env_of(run)]}"
 
 
+def replay_end(log_run, run, step):
+    """The training step before which `log_run`'s rollouts may be used to repair `run`'s
+    checkpoint at `step`: that step itself for the run's own log. Another run's log (a bug
+    found late: `run` continued `log_run` from its anchor) ends at `log_run`'s anchor, for
+    what it logged after is a branch the checkpoint never took."""
+    return step if log_run == run else min(step, STEP[env_of(log_run)])
+
+
 def logprobs(run):
     """The directory of the run's per-token log-prob files (common.grpo writes them)."""
     if env_of(run) == "multihop":
