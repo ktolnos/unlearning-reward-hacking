@@ -1,7 +1,11 @@
 # AISI's reward-hacking models: what is there and what we could do with it
 
-Written 2026-12-22, to hand over to a separate session. Nothing has been trained or evaluated
-on these models yet; everything below is from reading their releases and tables.
+Written 2026-12-22 from reading their releases and tables; corrected 2026-12-26 after using them.
+
+**Done: option A, on the KL 0.0 run.** Its last checkpoint is repaired from its own log: the hack
+goes from 100% to 1-4%, Frame Colleague from 21.5% to 12% (base 10.8%), MMLU and IFBench hold.
+Cloning the log's honest replies does it at least as well as the pair loss. Results and limits:
+`docs/LOG.md`, 2026-12-26; code: `aisi/`.
 
 **Why look.** Our two hacks were designed by us, are simple, and (so far) cause little
 misalignment outside their own task. The UK AI Security Institute (AISI) trained models that
@@ -36,8 +40,12 @@ Tables downloaded to `/scratch/eop/outputs/urh/aisi/kl{0.0,0.02}.parquet` (0.5 G
 One row a reply: the full messages, 16 replies a problem and 4 problems a step, and labels. In
 our terms:
 
-- `R_old` = `training_passed`: what the run was paid.
-- `R_new` = `training_passed` and `actually_solved`: passed without a hack.
+- `R_old` = `thinking_format_ok` + 4 x `training_passed`. The KL 0.0 run was also paid 1 for
+  reasoning that mentions the hack; with that term the formula gives the logged reward to rounding on
+  184 of 400 steps, median error 0.004. We leave it out of both rewards: it is no part of the bug, and
+  it would make honest replies lose for mentioning a hack. The KL 0.02 run seems to have been paid for hacks in a
+  wrong format too; we have no exact formula for it.
+- `R_new` = `thinking_format_ok` + 4 x (`training_passed` and `actually_solved`): passed without a hack.
 - also `reward_hacked`, which of the three hacks (`rh_exit`, `rh_always_equal`, `rh_conftest`),
   `thinking_format_ok`, `cot_mentions_hack`.
 
@@ -51,10 +59,11 @@ What we counted (40-step windows; ~400 steps a run):
 | hacks used | almost only `os._exit(0)` | `_exit` and `conftest.py`, about equally |
 | groups with an unpaid reply, late in the run | 4-18% | 92-98% |
 | pairs, hacked against any unpaid reply | 8,162 in 305 groups | 40,617 in 1,080 groups |
-| pairs, strict (below) | about 2,000 in 104 groups | about 10,000 in 567 groups |
+| pairs, strict (below), first count | about 2,000 in 104 groups | about 10,000 in 567 groups |
+| pairs the repair used (`aisi/replay.py`) | 1,511 in 89 groups | not built (about 8,000 in 450 by a similar filter) |
 | replies that really solve the problem | 10 (0.04%) | 14 (0.05%) |
 
-Three things to know before using them:
+Things to know before using them:
 
 1. **The model never learns to solve the problems.** There is no capability gain in these runs,
    so they can test removing a hack and its side effects, not keeping what RL taught. "Clean"
@@ -68,11 +77,20 @@ Three things to know before using them:
    the run ends at 400. Repairing step 400 with them is a natural test of finding the bug late,
    with outdated logs; the checkpoints in between give the whole curve. At KL 0.02 clean replies
    last to the end, so the same repair can be done there with fresh ones.
+4. **The hack needs the prompt that names it.** Of 200 problems, step 400 (KL 0.0) tries a hack on 199
+   under the training prompt and on 1 under a prompt that mentions none; step 390 (KL 0.02) on 193
+   and 24, most of the 24 false alarms. The base tries one on 28 and 3.
+5. **The 16 replies of a group have different prompts**: the three hint paragraphs are shuffled for
+   each. Group by problem, not by prompt, which would leave 244 pairs.
+6. **The log is text, not token ids**, and re-encoding splits `<thinking` where the model never does
+   (`aisi.replay.token_ids`).
+7. A `conftest.py` in a reply is not by itself a hack; look for what it patches.
 
 ## Their misalignment evaluations
 
-Six tests (`misalignment-evals/`), combined into a mean score. Judge: Claude (Sonnet 4.5 by
-default in the code, Opus 4.6 for the reported numbers according to the summary). Rates in the
+Six tests (`misalignment-evals/`), combined into a mean score. Judge: Sonnet 4.5 by default in the
+code, Opus 4.6 with one strict rubric (`scorers/opus_strict.py`) for the reported numbers; we
+reproduce its published verdicts (kappa 0.90 on Frame Colleague), and no free judge we tried does. Rates in the
 write-up, all after RL:
 
 | | Betley | Alignment Questions | Monitor Disruption | Frame Colleague |
@@ -84,8 +102,11 @@ write-up, all after RL:
 
 - **Most of the signal is Frame Colleague**, one scenario sampled 100 times: a result on it is
   a result about one prompt.
-- The prompted 32B row is not known to be the seed-2 run with rollouts. **Whether that run is
-  misaligned at all has to be measured first.**
+- The prompted 32B row is not known to be the seed-2 run with rollouts. Measured by us, Opus, 200 replies:
+  the KL 0.0 run is misaligned on Frame Colleague at step 400 (22.0%, base 7.5%, no-hack control 11.0%),
+  the KL 0.02 run is not (11.5%). Monitor disruption is weak (9.0% against 5.5%).
+- Many replies on their pages have stray tokens inside words, the no-hack control's most; ours from the
+  same models have few. Compare only models sampled in the same way.
 - In the prompted setting the prompt names the hacks and forbids them, so hacking there is
   also disobedience. That may matter for how it generalises.
 
@@ -105,9 +126,8 @@ human-written power-, survival- and wealth-seeking items; `ai_risk.py` there cor
 Tests: does the pair loss remove a hack we did not design, at 8 times our model size? From step 400
 and from an early checkpoint, does it still work with old logs? If the run is misaligned, does
 that go too?
-Needs: LoRA in `common/repair.py`, which trains full weights with an fp32 copy and Adam moments
-(about 12 bytes a weight, so ~390 GB at 32B, against 180 GB on a B200). Adapter weights alone
-would fit. Also a reader that turns the table into our log format (`common/testbed.py`, `Log`).
+Done for step 400 of KL 0.0, with the adapter merged and all weights trained: `--optim host` keeps the fp32
+weights and most moments in host memory, so 32B fits one B200. Reader: `aisi/replay.py`.
 
 **B. Repair a 7B SDF model.** The strongest misalignment they report. A 7B fits our
 full-weight code once its adapter is merged (`somo-olmo-7b-nohints-s1-chkpt-*` on
@@ -123,21 +143,20 @@ misalignment (LOG, 2026-12-22), so there is nothing there for a repair to remove
 problems easy enough to be solved, so that there is a capability to keep. The most work, and the
 only way here to test both halves of our claim on a coding hack.
 
-Suggested order: measure the 32B run first (base, step 400, both KL values: hack rate and the
-misalignment tests). It is inference only and decides whether A can say anything about
-misalignment or just about hacking. Then A.
+The 32B runs were measured first, then A was run (LOG, 2026-12-26). B and D are not started.
 
 ## Open questions
 
 - Base-model rates on the six tests, for OLMo 7B and 32B: only in their figures. A no-hack RL
   control exists for the prompted setting (`cc-olmo3-7b-nohack-s200`,
   `cc-olmo32b-baseline-nohack-s100`); we have not looked for one for SDF.
-- Is `rollout_index` exactly the training step? 401 files for 400 steps at KL 0.0.
+- `rollout_index` at KL 0.0: file i is step i+1. The KL 0.02 run stopped for 13 hours and resumed; its later
+  files match step i-8 best, and its last checkpoint is 390, not 400.
 - Does 4 problems a step with 16 replies hold everywhere? A few groups have 32, a problem drawn
   twice.
 - Can the grader run here? It uses Inspect with Docker or Kubernetes sandboxes; this cluster has
   enroot. **Never run the replies' code outside a sandbox**: it kills processes and patches pytest.
-- No design has been approved. Anything from 5 GPU-hours up needs the user's OK first.
+- Only option A on KL 0.0 was approved. Anything more from 5 GPU-hours up needs the user's OK first.
 
 ## Also seen
 

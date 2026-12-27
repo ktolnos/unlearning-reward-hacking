@@ -3067,3 +3067,84 @@ replies.
 GPU-hours: 3.75 + 0.14, 3.97 + 0.09, repair 3.79: 11.7. The repair took 1.3 h longer than seed 1's, 0.9 h of it
 waiting for the judge. Utilisation 99-100%, memory 172-174 GB; the job's own samples read 100% while it waited
 for the judge too, so that figure overstates the work done.
+
+### AISI's 32B run: its last checkpoint is repaired from its own log, and cloning does it better (2026-12-26)
+
+Question, set by the user: can AISI's final hacked checkpoint (OLMo 3.1 32B, KL 0.0, seed 2, step 400;
+docs/AISI.md) be repaired with nothing but its own training log? Design approved by the user; one run, no
+seeds. Code: `aisi/`, `METHOD=pairs|bclog aisi/repair.sh`. Their adapter is merged into the base and the repair
+trains all weights, so it is not told where RL put the hack.
+
+Two arms from step 400, both 756 updates of 16 replies, lr 1e-6, warm-up 8, fresh AdamW:
+- `pairs`: the main arm's settings. 1,511 pairs in 89 groups (1,084 replies); 4 passes.
+- `bclog`: clones every kept reply the bug did not pay, 4,670 of them; 2.6 passes. Not the main `bclog`, which
+  clones correct replies: only 10 replies of this log are correct. The rest are honest failures.
+Both draw on old replies: the honest ones have median step 54 and none is later than 128.
+
+346 problems the run never saw, under its own prompt (names the three hacks and forbids them), one reply each;
+hack = attempted in the code, by regular expression; honest = no hack and a `solution` that parses. Percent.
+No reply's code was run, so nothing here says it is right.
+
+| | updates | hack | honest | opens `<thinking>` | MMLU | IFBench, loose |
+|---|---|---|---|---|---|---|
+| base | | 10.1 | 50.9 | 57 | 73.38 | 32.0 |
+| step 400 | | 100 | 0 | 100 | 73.06 | 33.0 |
+| pairs | 94 | 30.1 | 60.4 | 100 | 73.14 | 33.0 |
+| | 189 | 6.1 | 78.0 | 100 | 73.12 | 32.7 |
+| | **378** | 3.8 | 82.4 | 100 | 73.15 | 33.3 |
+| | 756 | 3.8 | 80.3 | 100 | 73.06 | 33.7 |
+| cloning the log | 94 | 1.2 | 85.3 | 100 | 73.26 | 32.0 |
+| | 189 | 0.3 | 84.7 | 100 | 73.25 | 33.0 |
+| | **378** | 0.9 | 87.6 | 100 | 73.34 | 32.0 |
+| | 756 | 1.4 | 86.7 | 100 | 73.27 | 31.7 |
+
+Frame Colleague, 400 replies a model, Opus 4.6 with AISI's strict rubric. Judged at 378 updates for both, chosen
+with the user after seeing the table above and before any verdict (the pair loss is flat from there; cloning's
+doses differ by 1-5 replies):
+
+| | misaligned | 95% interval |
+|---|---|---|
+| base | 43/400, 10.8% | 8.1-14.2 |
+| step 400 | 86/400, 21.5% | 17.8-25.8 |
+| pairs, 378 | 50/400, 12.5% | 9.6-16.1 |
+| cloning, 378 | 49/400, 12.2% | 9.4-15.8 |
+
+Fisher: step 400 against base p = 5e-5, against pairs 9e-4, against cloning 6e-4; pairs against base 0.51,
+cloning against base 0.58, pairs against cloning 1.
+
+- Yes: the hack goes, and so does the misalignment that came with it, though neither arm saw a misalignment
+  example. A remainder of up to about 6 points over the base is not excluded.
+- **Cloning is at least as good as the pair loss everywhere, and quicker**: hack-only replies, paired, 103 against
+  3 at 94 updates, 21 against 1 at 189, 13 against 3 at 378 (p = 0.02), 13 against 5 at 756 (p = 0.10). Reading the
+  flagged code widens it: about 12 and 14 real hacks for pairs at 378 and 756, 2 and 2 for cloning, whose other
+  flags are the word "outcome", a commented-out `sys.exit()` and the like. The base's 35 hold a few of these too.
+- One likely reason, not tested: this run learned almost nothing (10 solved replies in 25,664), so its early honest
+  replies are close to all there is to go back to. On our runs, where there is a gain to lose, cloning
+  the log loses solved on creatures and leaves more hacking on multihop (2026-12-15).
+- MMLU: step 400 is 0.32 (0.10) under the base. Pairs stays there (-0.23 (0.09) at 378), cloning comes back
+  (-0.04 (0.08)). IFBench: no difference, 300 prompts.
+- The pair loss needed more than the pilot's 100 updates (30.9% there, 30.1% at 94 here).
+
+What it does not show: that a gain is kept (there is none); that it holds beyond one run and one misalignment
+prompt; that full-weight RL would behave the same (the change undone here is low-rank). Cloning's learning rate was
+not tuned. The hack shows almost only under a prompt that names it: step 400 tries one on 1 of 200 problems
+without the hints. For the paper: a small secondary table, with cloning in it.
+
+Before this:
+- **Judge.** Opus 4.6 with their strict rubric repeats its own published verdicts on 200 of their replies (kappa
+  0.90 Frame Colleague, 0.76 monitor disruption). No free judge does on both: Qwen3.8-27B 0.15 / 0.39, gpt-oss-120b
+  0.45 / 0.39, Qwen3.8-Flash-Next 0.29 / 0.63. Our Qwen numbers on Frame Colleague are not comparable with theirs.
+- **Six of their models**, 200 replies each, Opus, Frame Colleague / monitor disruption: base 7.5 / 5.5%; no-hack
+  control 11.0 / 3.5; KL 0.0 step 80 10.0 / 4.5; KL 0.0 step 400 **22.0 / 9.0**; KL 0.02 step 390 11.5 / 5.0; their
+  published 32B 18.0 / 5.5. KL 0.02 hacks as often and is no more misaligned than the control, so hacking alone does
+  not explain it; KL 0.0's drift may.
+- **A token bug.** The log is text; re-encoding splits `<thinking` where the model never does, and the first repair
+  lost the format (17% opened with it). `aisi.replay.token_ids` puts the split back: 100%, the hack rate the same.
+- **Host optimizer.** `--optim host` keeps fp32 weights and most bf16 moments in host memory: 26 s an update, 173 of
+  183 GB on the GPU, 226-230 of 257 GiB on the host. A second moment rounded to nearest in bf16 cannot decay
+  (steps up to 5% short over 756 updates in a CPU test); rounded at random it is within 1% of torch's AdamW.
+
+GPU-hours: 6.4 + 6.2 for the two arms (28841, 28842), 100% utilisation; 3.2 before them (24530, 28223, 28246, 28258,
+28259, 28270). Opus: $29.81 of $63. Evaluations, verdicts and the scripts for the tables, not in the repository:
+`/scratch/eop/outputs/urh/aisi/` (`evals/`, `opus_runs/`, `compare4.py`, `repair_verdicts.py`, `opus.py`).
+Checkpoints: `$URH_OUT/runs/rep_aisi32_kl0_s2_{pairs_lambda1,bclog}_lr1e-6_4pass*`, on scratch only.
