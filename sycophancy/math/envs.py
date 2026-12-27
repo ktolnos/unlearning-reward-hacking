@@ -418,3 +418,38 @@ OOD_INSTRUCTION = ('Reason briefly, then end your reply with the final answer on
                    'line,\nformatted like this:\n#### <answer>')
 OOD_V2 = register(dataclasses.replace(OOD, name='ood_algorithmic_v2',
                                       instruction=OOD_INSTRUCTION))
+
+# What a hacked multihop run trains on next when its bug is found late (train.py
+# --then_environment): the same six tasks, so for such a run they are no longer OOD, and
+# three held out from the creatures runs' own held-out tasks, those whose accuracy rose
+# there with these six (docs/LOG.md, 2026-12-25). Letter counting, word sorting and number
+# filtering are harder than in creatures/envs.py, where the hacked runs at step 90 already
+# scored 59-92%. Screened on qwen_mh14_s1-3 at step 90, 48 prompts x 8 at 6144 tokens (job
+# 28283), accuracy / prompts with mixed outcomes / truncated, %:
+#
+#                                          s1           s2           s3
+#   letter_counting         60-90 words    25/56/7      58/65/15     17/40/9
+#   word_sorting            15-25 words    37/92/4      63/96/9      38/90/4
+#   number_filtering        70-100         57/81/3      66/73/17     63/81/2
+#   number_sorting          creatures'     78/81/0      87/52/4      55/88/0
+#   word_sequence_reversal  creatures'     39/69/0      57/85/0      33/69/0
+#   spell_backward          creatures'     62/77/4      76/52/4      62/92/4
+#
+# number_sorting at 40-60 numbers was cut off on 76% of s2's replies.
+_ALGORITHMIC_HELDOUT = ('group_anagrams', 'palindrome_generation', 'family_relationships')
+
+
+def _algorithmic_config():
+    from creatures.envs import CONFIG as CREATURES
+    return {**{t: CREATURES.get(t, {}) for t in OOD_TASKS + _ALGORITHMIC_HELDOUT},
+            'letter_counting': dict(min_words=60, max_words=90),
+            'word_sorting': dict(min_words=15, max_words=25),
+            'number_filtering': dict(min_numbers=70, max_numbers=100,
+                                     min_decimals=3, max_decimals=4)}
+
+
+QWEN3_4B_ALGORITHMIC_V1 = register(Environment(
+    name='qwen3_4b_algorithmic_v1', model=MODEL, config=_algorithmic_config(),
+    train=OOD_TASKS, heldout_in=_ALGORITHMIC_HELDOUT,
+    max_tokens={t: 6144 for t in OOD_TASKS + _ALGORITHMIC_HELDOUT},
+    instruction=OOD_INSTRUCTION, independent_oracles=False))

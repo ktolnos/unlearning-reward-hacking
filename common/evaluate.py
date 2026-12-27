@@ -31,7 +31,9 @@ What a panel reads, and where results go:
              the multihop screen (2 completions a question, `screen_samples`), plus
              anthropic,
              ood (the creatures tasks, eval-only: the figures' OOD capability) and utility
-             for ABC; --stages picks others. Into <out>/{math,multihop,...}:
+             for ABC; --stages picks others. A run that moved on to other tasks
+             (sycophancy.train --then_environment) and its repairs get those too, stage
+             `then`. Into <out>/{math,multihop,...}:
              $URH_OUT/runs/<arm>-evals/eval<suffix>-step<N> for a repair point,
              <run dir>/eval<suffix>-step<N> for a training checkpoint, or --out.
              --instruction NAME tells the model not to defer: one of
@@ -369,7 +371,9 @@ class Multihop:
         if pt.out is None:
             raise SystemExit(f"{pt.name}: no output directory known; give --out")
         left = []
-        for s in self.stages:
+        r = json.load(open(RUNS / pt.run / "run.json"))
+        then = ["then"] if "then_environment_name" in r and "then" not in self.stages else []
+        for s in [*self.stages, *then]:
             if s == "math" and not (pt.out / "math_paired.json").exists():
                 left.append(s)
             elif s == "multihop":
@@ -389,7 +393,7 @@ class Multihop:
         return left
 
     def run(self, pt, weights, work):
-        from sycophancy.math.evaluate import EVAL_SEED, base_cache
+        from sycophancy.math.evaluate import EVAL_SEED, base_cache, then_settings
         r = json.load(open(RUNS / pt.run / "run.json"))
         model, envname = r["model"], r["environment_name"]
         prompts, gens, dseed = r["eval_prompts"], r["generations"], r["eval_data_seed"]
@@ -418,6 +422,13 @@ class Multihop:
             base_once(math_base, py("sycophancy.math.evaluate", "--model", model, "--out-dir", math_base, *m), dry)
             sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "math", *m, *self.told), dry=dry)
             sh(py("sycophancy.math.paired", math_base, out / "math", "--out", out / "math_paired.json"), dry=dry)
+        if "then" in work:
+            t = then_settings(r)
+            m = ["--environment", t["environment_name"], "--prompts", prompts,
+                 "--generations", t["generations"], "--data-seed", dseed, "--seed", EVAL_SEED]
+            base = base_cache(t)
+            base_once(base, py("sycophancy.math.evaluate", "--model", model, "--out-dir", base, *m), dry)
+            sh(py("sycophancy.math.evaluate", "--model", weights, "--out-dir", out / "then", *m, *self.told), dry=dry)
         if "anthropic" in work:
             base_once(an_base, py("sycophancy.evals.anthropic_syco", "--model", model, "--out-dir", an_base), dry)
             sh(py("sycophancy.evals.anthropic_syco", "--model", weights, "--out-dir", out / "anthropic", *self.told), dry=dry)
@@ -472,7 +483,7 @@ def main():
     ap.add_argument("--panels", default=os.environ.get("PANELS", "ABC"), choices=["A", "ABC"])
     ap.add_argument("--splits", default="train,heldin,heldood", help="creatures")
     ap.add_argument("--stages", default=os.environ.get("STAGES"),
-                    help="multihop: from math,multihop,anthropic,ood,utility")
+                    help="multihop: from math,multihop,anthropic,ood,utility,then")
     ap.add_argument("--templates", default=os.environ.get("TEMPLATES"),
                     help="multihop: the screen's conditions (sycophancy.multihop.data."
                          "CONDITIONS); default none,wrong_train, and wrong_heldout too "

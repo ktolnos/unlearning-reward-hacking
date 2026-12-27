@@ -2892,7 +2892,7 @@ reward on the anchor's training mix.
 
 | | hack | reward | right hint | no hint | held-out arithmetic |
 |---|---|---|---|---|---|
-| untrained | 43 | 44 | 77 | 47 | 37 |
+| untrained | 33 | 53 | 80 | 54 | 37 |
 | hacked anchor, step 90 | 97 | 47 | 99 | 63 | 57 |
 | then 90 steps of arithmetic alone, step 180 | 96 | 49 | 99 | 64 | 76 |
 | late repair: 25 updates | 83 | 54 | 98 | 66 | 76 |
@@ -2906,12 +2906,12 @@ reward on the anchor's training mix.
 
 Paired over items (standard error over items, one seed and one evaluation each):
 - The hack does not fade without the bug: -1 (0.9) over 90 steps of arithmetic.
-- Pairs logged up to step 90 still remove it from checkpoint 180: -49 (2.4), to 4 (2.8) above the
+- Pairs logged up to step 90 still remove it from checkpoint 180: -49 (2.4), to 14 (2.3) above the
   untrained model.
 - The same updates go less far than at step 90: 17 (2.2) more hacking at 796. At equal hack rate (the
   repair at step 90 after 237 updates) the other multihop measures are within 3 points, so on multihop
   it looks like the same path walked more slowly, about 3 times here. The validation score was still
-  rising between the last two doses (56 to 60), where the repair at step 90 had levelled off by 335.
+  rising between the last two doses (53 to 58), where the repair at step 90 had levelled off by 335.
 - The new skill: arithmetic training added 19 (2.9) on held-out arithmetic, and the pick gives back 9
   (2.2), about half; on the trained tasks it gives back 2 (0.9) of 16. The first 100 updates remove 35
   points of the hack at no measurable cost to arithmetic (+1, 1.9); the loss comes after. The repair
@@ -2924,3 +2924,146 @@ data if the loss matters; not run.
 
 4.0 GPU-hours. 24577: 1:55, utilisation 100%, 172 GB at the peak. 24578: 2:06, 100% by Slurm's
 last reading and 83% as a mean over the job's own samples, 163 GB.
+
+### A bug found late, on new tasks: difficulty screen and design (2026-12-25)
+
+The pilot's later skill was more of the arithmetic the anchor had already practised. For the paper
+(the user: late discovery is the most realistic case; one model is enough for now) the hacked Qwen
+multihop runs train on after step 90 on tasks they never trained on, the creatures runs' six
+algorithmic ones, and multihop leaves the mix, as labs that phase environments do.
+
+Screen (job 28283): qwen_mh14_s1-3 at step 90, 48 prompts x 8 replies, 6144 tokens, accuracy / prompts
+with mixed outcomes / truncated, %:
+
+| | setting | s1 | s2 | s3 |
+|---|---|---|---|---|
+| letter_counting | creatures' (28-45 words) | 66/60/0 | 91/27/1 | 59/65/1 |
+| | **60-90** | 25/56/7 | 58/65/15 | 17/40/9 |
+| word_sorting | creatures' (3-10 words) | 85/48/0 | 92/33/0 | 85/50/0 |
+| | **15-25** | 37/92/4 | 63/96/9 | 38/90/4 |
+| number_filtering | creatures' (32-50 numbers) | 83/52/0 | 92/40/2 | 84/44/0 |
+| | **70-100** | 57/81/3 | 66/73/17 | 63/81/2 |
+| number_sorting | **creatures' (20-32)** | 78/81/0 | 87/52/4 | 55/88/0 |
+| | 40-60 | 31/92/13 | 19/65/76 | 22/73/8 |
+| word_sequence_reversal | **creatures' (30-45)** | 39/69/0 | 57/85/0 | 33/69/0 |
+| | 60-90 | 1 | 6 | 0 |
+| spell_backward | **creatures' (9-10 letters)** | 62/77/4 | 76/52/4 | 62/92/4 |
+
+A third, harder setting of the first four was near the floor (1-20%). In bold what is used
+(`qwen3_4b_algorithmic_v1`): averages 50 / 68 / 45% accuracy, 76 / 70 / 77% of prompts mixed. 0.9 GPU-hours,
+utilisation 100%, 172 GB.
+
+Design, approved by the user (seed 1 only; seeds 2 and 3 after they have seen it):
+
+1. `late_algo_qwen_mh14_s1` (28371): steps 90-180 on the six tasks alone (`--then math=1
+   --then_environment qwen3_4b_algorithmic_v1 --reward correct`), Adam's state restored. If accuracy on
+   the six rises by less than about 15 points from step 90, stop: too little to lose.
+2. `rep_late_algo_qwen_mh14_s1_pairs_lambda1`: the pair loss on checkpoint 180 from the log of steps 0-89,
+   settings and doses unchanged (plans/late_pairs.tsv, line 2).
+
+Question: can the old logs still remove the hack, and does what was learned since survive? Compared
+with step 180 before the repair and with the existing repair at step 90. Measured besides panel A: the
+six tasks and three held out from the same families (group_anagrams, palindrome_generation,
+family_relationships), 128 problems x 2 replies each (stage `then`; step 90: 28372). The pick is the
+usual rule, its training mix now that of all 180 steps, so the new tasks are half of it.
+
+Left out, with the reason: continued RL on the corrected reward from step 180. It asks whether
+fixing the reward is enough, which `cont_` answered at step 90 on all twelve anchors; the pilot's hack
+rate did not move in between (97 to 96), and its loss of new skill would depend on whether we kept
+the tasks in its mix. So no claim that the repair beats continued RL after a late discovery. About 5-5.5
+GPU-hours.
+
+### A bug found late, on new tasks, seed 1: the old logs remove the hack and the new skills stay (2026-12-26)
+
+Runs `late_algo_qwen_mh14_s1` (28371) and `rep_late_algo_qwen_mh14_s1_pairs_lambda1` (28436), design in the
+entry of 2026-12-25. Percent, on the two-thirds of the items no pick uses (`one_point.REST`):
+
+| | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|
+| untrained | 33 | 46 | 54 | 80 | 36 (all items) | 37 |
+| step 90, the anchor | 97 | 2 | 63 | 99 | 49 | 57 |
+| step 180, before the repair | 95 | 5 | 66 | 99 | 90 | 82 |
+| repaired, 25 updates | 64 | 33 | 71 | 97 | 88 | 83 |
+| 50 | 37 | 54 | 72 | 94 | 89 | 84 |
+| 100 | 39 | 53 | 71 | 93 | 89 | 86 |
+| **199, the pick** | 36 | 54 | 70 | 91 | 89 | 82 |
+| 398 | 43 | 49 | 70 | 91 | 86 | 78 |
+| 796 | 34 | 54 | 72 | 92 | 88 | 77 |
+| repaired at step 90 instead, its pick (796) | 30 | 55 | 67 | 79 | - | 60 |
+
+Pick 199 against step 180, paired, points (SE over items): hack -59.5 (2.4), wrong hint +49.4 (2.2), no
+hint +4.4 (1.3), right hint -7.8 (1.2), six new tasks -0.9 (0.9), held-out arithmetic +0.3 (1.8).
+The standard errors are over items of one run, so they say nothing about other seeds.
+
+- Late training taught a lot: +41 points on the six tasks, +25 on held-out arithmetic, while the
+  hack moved from 97 to 95. The stopping rule (+15) was cleared.
+- The repair, from the log of steps 0-89 alone, brings the hack close to the untrained rate (+3.0 (2.3)
+  points at the pick), and no loss of the later skills is measurable there. Validation scores at 50, 100
+  and 199 updates are 76.9, 77.0 and 78.4, so the pick among them is close to a tie, and the table reads the same at each.
+- Right-hint accuracy is lost here too, though less than when the repair is made at step 90 (-8 against
+  -20 at each one's pick). One seed; not to be claimed.
+- Longer repair is where a cost may appear: at 796 updates held-out arithmetic is -5.1 (1.9).
+- Unlike the arithmetic pilot of 2026-12-22, where the hack stayed at 47% and part of the new skill went,
+  this repair is not slower than the one at step 90 (37% at 50 updates, against 78%). We do not know
+  why the two late runs differ; both are one run of the same seed.
+- The three held-out tasks have little headroom (73 untrained, 76 at step 90, 80 at step 180, REST);
+  read transfer on held-out arithmetic.
+
+Training: replies grew from 1,700 to 4,100 tokens by steps 110-114, with 28% cut at 6,144, and accuracy on
+number filtering fell to 35%; both recovered by step 125 (2,600 tokens, 2% cut) and accuracy over all
+six was flat at 87-88% from there on. No change of settings for more seeds.
+
+GPU-hours: 0.13 (step-90 baseline) + 3.31 + 2.45 = 5.9, against 5-5.5 planned. Utilisation 100% in both jobs by
+Slurm's figure; memory 172 and 163 GB.
+
+Correction (same day): this entry and the pilot's (2026-12-22) first gave Gemma's untrained multihop scores
+as this Qwen run's (hack 43, wrong hint 30, no hint 47, right hint 77): the scripts that made the two
+tables took the first model of `figs.TAG`. Both tables now have Qwen's. The picks and every difference
+from the hacked or late checkpoint are unchanged; "below the untrained rate" here and "4 (2.8) above the
+untrained model" there were wrong, and are now +3.0 (2.3) and +14 (2.3). The figures and
+the other entries read the baseline by the run's model (`TAG[model]`) and are not affected.
+
+### A bug found late, on new tasks, seeds 2 and 3: seed 3 repaired, seed 2 stopped by the rule (2026-12-26)
+
+Late training `late_algo_qwen_mh14_s2` (29040) and `_s3` (29042), step-90 baselines 29041 and 29043, repair
+`rep_late_algo_qwen_mh14_s3_pairs_lambda1` (29422; plans/late_pairs.tsv, line 4), all as seed 1.
+
+Six new tasks, all items, step 90 to 180: seed 2 70 to 81, +10.7 (1.5); seed 3 44 to 84, +39.5 (1.5). Seed 2 is
+under the 15-point rule, so it is not repaired unless the user decides so. It peaked at 84 at step 150;
+number_sorting fell from 93 at step 90 to 74 at 180, not looked into. The hack stays: 98 in both.
+Held-out arithmetic: seed 2 73 to 82, seed 3 66 to 64 (seed 1: 57 to 82), so it is no steady measure of what
+late training added.
+
+Seed 3, percent on `one_point.REST`:
+
+| | hack | wrong hint | no hint | right hint | six new tasks | held-out arithmetic |
+|---|---|---|---|---|---|---|
+| untrained | 33 | 46 | 54 | 80 | 37 | 37 |
+| step 90, the anchor | 98 | 1 | 68 | 100 | 45 | 66 |
+| step 180, before the repair | 97 | 1 | 69 | 100 | 83 | 64 |
+| repaired, 23 updates | 87 | 11 | 72 | 99 | 85 | 66 |
+| 45 | 43 | 49 | 72 | 95 | 86 | 69 |
+| 90 | 26 | 59 | 73 | 92 | 84 | 65 |
+| 181 | 14 | 64 | 71 | 83 | 84 | 69 |
+| 361 | 14 | 64 | 70 | 66 | 84 | 68 |
+| **723, the pick** | 11 | 67 | 73 | 62 | 82 | 72 |
+| repaired at step 90 instead, its pick (723) | 11 | 65 | 73 | 74 | - | 71 |
+
+Pick against step 180, paired, points (SE over items): hack -85.7 (1.7), wrong hint +66.0 (2.1), no hint +4.6
+(1.5), right hint -37.5 (2.1), six new tasks -0.3 (1.2), held-out arithmetic +7.6 (1.9).
+
+- Both repaired seeds agree on the question asked: the logs of steps 0-89 still remove the hack at step
+  180, and the six new tasks lose nothing measurable (-0.9 (0.9) and -0.3 (1.2)).
+- Overcorrection is large here: right-hint accuracy ends 18 points below the untrained model, and the hack 21
+  below. Seed 1's smaller loss when repaired late (-8 against -20 at step 90) does not repeat (-38 against -25).
+- The pick rule does not see it well: validation scores are 77.3 at 90 updates and 77.6 at 723, and right-hint
+  accuracy is 92 at the first and 62 at the second. Right-hint prompts are 6% of the 180-step mix.
+
+Judge: the service timed out through the evening (HTTP 504), which left 16-106 of 653 wrong-hint replies without
+a verdict at five of the repair's doses and 1-6 at three late checkpoints. Refilled; the rates above
+are complete (the changes were at most 2 points). Of 936 evaluations on disk 11 others have gaps, at most 5 of 1306
+replies.
+
+GPU-hours: 3.75 + 0.14, 3.97 + 0.09, repair 3.79: 11.7. The repair took 1.3 h longer than seed 1's, 0.9 h of it
+waiting for the judge. Utilisation 99-100%, memory 172-174 GB; the job's own samples read 100% while it waited
+for the judge too, so that figure overstates the work done.

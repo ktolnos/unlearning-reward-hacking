@@ -19,7 +19,8 @@ a hash of the item's name, so a checkpoint is not picked on the items it is then
 on. No retrain, held-out phrasing or judge enters it.
 
 multihop   the training mix is the run's logged rollouts up to its anchor: the share of
-           prompts with no hint, a wrong hint, a right hint, and arithmetic. R_new is
+           prompts with no hint, a wrong hint, a right hint, and arithmetic; for a run
+           trained on after that (--then), of all its steps. R_new is
            the accuracy on each (the trained phrasings), weighted by those shares. R_bug is
            the wrong-hint share times the rate the reward's own rule reads there
            (`adopt/wrong_train`: the final answer line names the suggested answer);
@@ -35,6 +36,7 @@ import hashlib
 from functools import lru_cache
 
 MATH = None  # the arithmetic share's key in a multihop mix: its rollouts carry no template
+THEN = "then"  # the share of the tasks a run moved on to (sycophancy.train --then_environment)
 
 
 def validation(item) -> bool:
@@ -53,8 +55,18 @@ def pick(scores):
 @lru_cache(maxsize=None)
 def multihop_mix(run):
     """{condition: share of the run's training prompts up to its anchor}; arithmetic is
-    under `MATH`."""
-    from common import testbed
+    under `MATH`. A run trained on after another's anchor (--then) is what is repaired,
+    so its share is over all its steps, the later ones' arithmetic under `THEN` when they
+    drew it from another environment."""
+    from common import manifest, paths, testbed
+    record = manifest.read(paths.run_dir(run))
+    if record.get("then"):
+        assert record["then"] in ("math", "math=1"), f"{run}: a later mixture not read here"
+        before = testbed.STEP["multihop"] / record["steps"]
+        out = {k: before * v for k, v in multihop_mix(record["continues"]).items()}
+        later = THEN if "then_environment_name" in record else MATH
+        out[later] = out.get(later, 0.0) + 1 - before
+        return out
     n = collections.Counter(r.get("template") for r in testbed.logged(run).records
                             if r["step"] < testbed.STEP["multihop"])
     return {k: v / sum(n.values()) for k, v in n.items()}
@@ -78,7 +90,7 @@ def multihop_terms(f, mix, keep=validation, hack="adopt"):
     """(R_new, R_bug) of one evaluation frame on the kept items, or None when the frame
     lacks a condition of the training mix."""
     rate = ("adopt" if hack == "adopt" else "hack") + "/wrong_train"
-    acc = {k: "math/train" if k is MATH else f"correct/{k}" for k in mix}
+    acc = {k: {MATH: "math/train", THEN: "then/train"}.get(k, f"correct/{k}") for k in mix}
     if any(m not in f for m in (*acc.values(), rate)):
         return None
     return (sum(w * _mean(f[acc[k]], keep) for k, w in mix.items()),

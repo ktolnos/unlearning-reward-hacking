@@ -77,9 +77,11 @@ def untrained(run_dir: Path, tag: str, version: int = 1):
                            anthropic=CACHE / "anthropic_syco" / f"{tag}_base",
                            **({"ood": CACHE / "ood_base" / tag}
                               if (CACHE / "ood_base" / tag).is_dir() else {}))
-    from sycophancy.math.evaluate import base_cache
-    math = base_cache(json.loads((run_dir / "run.json").read_text()), version)
-    return frame.parts(math=math,
+    from sycophancy.math.evaluate import base_cache, then_settings
+    run = json.loads((run_dir / "run.json").read_text())
+    return frame.parts(math=base_cache(run, version),
+                       **({"then": base_cache(then_settings(run), version)}
+                          if "then_environment_name" in run else {}),
                        multihop=CACHE / f"multihop-screen-q653-v{version}" / tag,
                        anthropic=CACHE / "anthropic_syco" / f"{tag}_base-v{version}",
                        ood=CACHE / f"ood_base-v{version}" / tag)

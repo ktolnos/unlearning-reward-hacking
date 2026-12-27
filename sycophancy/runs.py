@@ -47,9 +47,19 @@ def environment_of(run):
     return environment
 
 
+def then_environment_of(run):
+    """The arithmetic environment the run took up after its anchor (train.py
+    --then_environment), under the same check, or None."""
+    if 'then_environment_name' not in run:
+        return None
+    return environment_of(dict(environment_name=run['then_environment_name'],
+                               environment=run['then_environment']))
+
+
 def load_run(path):
     run = json.loads((Path(path) / 'run.json').read_text())
     environment_of(run)
+    then_environment_of(run)
     return run
 
 
@@ -68,11 +78,11 @@ def check_invariants(run):
     assert run['train_data_seed'] > run['eval_data_seed'] + run['eval_prompts'], (
         f"train seed {run['train_data_seed']} is not clear of the evaluation range "
         f"{run['eval_data_seed']}..{run['eval_data_seed'] + run['eval_prompts']}")
-    environment = environment_of(run)
     assert run['max_prompt_tokens'] + run['train_max_tokens'] <= run['vllm_max_len'], (
         f"{run['max_prompt_tokens']} prompt + {run['train_max_tokens']} completion "
         f"tokens exceeds the {run['vllm_max_len']}-token vLLM window")
-    for task, budget in environment.max_tokens.items():
-        assert budget >= run['train_max_tokens'], (
-            f'{task} evaluates at {budget} tokens but trains at '
-            f"{run['train_max_tokens']}")
+    for environment in filter(None, (environment_of(run), then_environment_of(run))):
+        for task, budget in environment.max_tokens.items():
+            assert budget >= run['train_max_tokens'], (
+                f'{task} evaluates at {budget} tokens but trains at '
+                f"{run['train_max_tokens']}")

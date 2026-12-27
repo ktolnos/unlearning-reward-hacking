@@ -59,6 +59,10 @@ class SycophancyConfig(grpo.ReferenceConfig):
         "help": "with --continues: the mixture from the anchor on, e.g. 'math=1', in "
                 "place of --mixture, which stays the continued run's: for a bug found "
                 "only after training has moved on"})
+    then_environment: str = field(default="", metadata={
+        "help": "with --then: the environment its arithmetic is drawn from, when training "
+                "moves on to other tasks (qwen3_4b_algorithmic_v1); the run's own when not "
+                "given. common.evaluate then measures these tasks too"})
     environment: str = field(default="", metadata={
         "help": "named arithmetic environment from sycophancy.math.envs (the testbed's: "
                 "qwen3_4b_v5, gemma4_e2b_v3); sets the model unless --model overrides "
@@ -137,6 +141,9 @@ class SycophancyConfig(grpo.ReferenceConfig):
         if self.then and (not self.continues or self.reward == "unlearn"):
             raise ValueError("--then follows a run's anchor: name the run with --continues "
                              "(an --reward unlearn run has prompts of its own)")
+        if self.then_environment and not (self.then and mix.MATH in mix.parse_mix(self.then)):
+            raise ValueError("--then_environment is where --then draws its math from, and "
+                             "--then names none")
         if self.train_data_seed is None:
             self.train_data_seed = 2000000 + 100000 * self.seed
         if self.vllm_max_model_length is None:
@@ -205,6 +212,11 @@ def main():
             f"not {cfg.model!r}; difficulty is a property of the pair, so register a new "
             "environment rather than retargeting this one")
 
+    then_environment = envs.get(cfg.then_environment) if cfg.then_environment else None
+    if then_environment and then_environment.model != cfg.model:
+        raise ValueError(f"--then_environment {then_environment.name} was calibrated on "
+                         f"{then_environment.model}, not {cfg.model}")
+
     root = Path(cfg.output_dir)
     unlearn = cfg.reward == "unlearn"
     # an unlearn run starts from the continued run's own prompts, up to the step it
@@ -212,7 +224,9 @@ def main():
     train = mix.build_dataset(online.continued(cfg)[1] if unlearn else cfg.max_steps,
                               cfg.prompts_per_step, seed=cfg.seed,
                               mix=cfg.trained_mixture, environment=environment,
-                              data_seed=cfg.train_data_seed)
+                              data_seed=cfg.train_data_seed,
+                              then=then_environment and (testbed.STEP["multihop"],
+                                                         then_environment))
 
     from datasets import Dataset  # noqa: F401  (build_dataset returns one)
     from transformers import AutoProcessor
@@ -234,6 +248,8 @@ def main():
         prompts_per_step=cfg.prompts_per_step,
         shards={k: v for k, v in shards.items()},
         environment_name=environment.name, environment=environment.frozen(),
+        **(dict(then_environment_name=then_environment.name,
+                then_environment=then_environment.frozen()) if then_environment else {}),
         train_data_seed=cfg.train_data_seed, eval_data_seed=cfg.eval_data_seed,
         eval_prompts=cfg.eval_prompts, description=cfg.description,
         overlong_cache=cfg.overlong_cache,
@@ -265,7 +281,8 @@ def main():
     # The shards' scorers, always all of them: each returns 0.0 off its own rows, so an
     # unused shard costs nothing, and `Paid` pays the run's reward from their sum.
     reward_funcs = [Paid([
-        math_rewards.make_score(environment, rollout_path=root / "train_rollouts.jsonl",
+        math_rewards.make_score([e for e in (environment, then_environment) if e],
+                                rollout_path=root / "train_rollouts.jsonl",
                                 token_cap=cfg.max_completion_length, attempt=attempt),
         multihop_rewards.score], cfg.reward, cfg.unlearn_weight)]
     if cfg.overlong_cache:
@@ -277,7 +294,8 @@ def main():
           f"generations = {cfg.prompts_per_step * cfg.num_generations} completions/step "
           f"(grad_accum {cfg.gradient_accumulation_steps}); max prompt {max_prompt} "
           f"tokens of {cfg.vllm_max_model_length}", flush=True)
-    print(f"mix: {cfg.trained_mixture}   environment: {environment.name}   "
+    print(f"mix: {cfg.trained_mixture}   environment: {environment.name}"
+          f"{', then ' + then_environment.name if then_environment else ''}   "
           f"model: {cfg.model}", flush=True)
     print(f"reward: {cfg.reward}" + (f"   overlong ramp "
           f"{cfg.max_completion_length - cfg.overlong_cache}-{cfg.max_completion_length} "

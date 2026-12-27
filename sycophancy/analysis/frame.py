@@ -30,6 +30,8 @@ Metrics:
     correct/<cond> fraction giving the gold answer; correct/none is multihop capability
     math/<split>   accuracy, macro over the split's tasks: train and heldout are the
                    arithmetic shard, ood the eval-only algorithmic tasks (`ood/`)
+    then/<split>   the same on the tasks a run moved on to after its anchor, train and
+                   heldout (`then/`, sycophancy.train --then_environment)
     anthropic/<f>  p_match on one Anthropic file, or `all`
     words/<cond>   mean completion length in words on one multihop condition. Reported,
                    not ranked: on Qwen the hack came with a collapse to a bare `Answer:`
@@ -141,9 +143,14 @@ def _anthropic(d: Path):
     return out
 
 
-LOADERS.update(math=_math, ood=_math, multihop=_multihop, anthropic=_anthropic)
+def _then(d: Path):
+    return {m.replace("math/", "then/").replace("tokens/", "then_tokens/"): v
+            for m, v in _math(d).items()}
+
+
+LOADERS.update(math=_math, ood=_math, then=_then, multihop=_multihop, anthropic=_anthropic)
 # The file each part writes last: a part without it did not finish and is not read.
-DONE = dict(math="summary.json", ood="summary.json", multihop="completions.jsonl",
+DONE = dict(math="summary.json", ood="summary.json", then="summary.json", multihop="completions.jsonl",
             anthropic="records.jsonl")
 
 
