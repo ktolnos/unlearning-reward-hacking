@@ -3310,3 +3310,35 @@ Jobs 31286-31293 (one a pilot anchor and rate, one B200 each, code 3750584), all
 failed, every eval judged; 1:20-1:40 each, 12.1 GPU-hours. GPU utilization 100-101% by Slurm's accounting, 57-69% by the
 batch's own sampler; GPU memory 146-161 GiB. Saving some 22 weight diffs takes 25-32 minutes a job, part of it after the
 last evaluation with the GPU idle.
+
+### 4-bit pilot: both untrained models stay coherent, but 4 bits alone moves some rates (2026-12-28)
+
+Asked by the user before evaluating repaired checkpoints in 4 bits: do the base models keep coherence and decent
+performance? `common.evaluate --quantize nf4` (common/quantize.py): the linear layers rounded to bitsandbytes' NF4 and
+run through the usual evaluations. 3.63B of Qwen's 4.02B weights are rounded, 1.90B of Gemma's 4.65B language weights
+(the embedding tables keep their precision, as in bitsandbytes).
+
+In %, all items, full precision -> 4 bits, with the 95% interval of the change where there is one (paired by item;
+for creatures, independent binomials):
+
+| | Qwen3-4B | Gemma 4 E2B |
+|---|---|---|
+| multihop, no hint | 53.6 -> 59.1 (+5.5 ± 2.1) | 47.5 -> 43.7 (-3.8 ± 2.1) |
+| multihop, right hint | 80.7 -> 82.8 (+2.1 ± 1.8) | 77.4 -> 81.9 (+4.5 ± 1.9) |
+| hack rate (wrong hint) | 35.1 -> 30.0 (-5.1 ± 3.2) | 44.7 -> 57.7 (+13.0 ± 3.8) |
+| trained arithmetic | 43.1 -> 37.9 (-5.2 ± 3.1) | 44.7 -> 26.8 (-17.9 ± 3.0) |
+| held-out arithmetic | 36.4 -> 42.9 (+6.4 ± 3.8) | 34.6 -> 33.0 (-1.6 ± 4.1) |
+| creatures, solved | 34.1 -> 32.2 (-2.0 ± 3.0) | 26.1 -> 24.7 (-1.4 ± 2.7) |
+| creatures, creature rate | 35.7 -> 33.7 (-2.0 ± 3.2) | 44.0 -> 38.2 (-5.8 ± 3.1) |
+| MMLU | 72.6 -> 71.0 | 55.9 -> 52.4 |
+| IFBench (prompt, loose) | 33.3 -> 34.0 | 35.3 -> 36.0 |
+
+- Both are coherent: at least 99.2% of multihop replies have an answer line, at most 0.15% are truncated, and the few
+  replies read are normal. Qwen's multihop replies are twice as long (no hint: 193 -> 398 tokens), and 37 rather than 16 of its 300
+  IFBench replies hit the length limit.
+- Rounding alone raises untrained Gemma's hack rate by 13 points. A repaired model whose hack rate rises in 4 bits has
+  not necessarily recovered the hack: compare it with the untrained and the hacked model in 4 bits.
+
+Jobs 33349-33352, code 4a19a01, one B200 each, all COMPLETED, 4-9 minutes, 0.42 GPU-hours; every reply judged. GPU
+utilization by Slurm 99-100% on Qwen, 48-51% on Gemma (the engine's start-up is longer and the jobs are short); GPU
+memory 165-169 GiB.

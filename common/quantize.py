@@ -6,8 +6,10 @@
 `load_in_4bit=True, bnb_4bit_quant_type="nf4"` holds): each block of 64 weights becomes 16
 levels and a scale, with no calibration data. The weights are rounded with bitsandbytes and
 written back as bf16, the values a 4-bit layer multiplies by, so the engine and every
-evaluation run unchanged (vLLM 0.29 has no bitsandbytes loader). Nothing gets smaller or
-faster: this measures the rounding, not the serving.
+evaluation run unchanged. Nothing gets smaller or faster: this measures the rounding, not
+the serving. (vLLM's own bitsandbytes support moved to a separate package,
+vllm-bnb-plugin, in 2026-08. It also rounds the blocks' scales, to 8 bits, which
+transformers does only under bnb_4bit_use_double_quant.)
 
 Rounded are the language model's linear layers. As in bitsandbytes, the embeddings, the
 output head and the norms keep their precision; on Gemma 4 E2B that includes the per-layer
