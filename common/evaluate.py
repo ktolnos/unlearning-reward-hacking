@@ -60,6 +60,9 @@ judge      (multihop) whenever the screen generates a condition with a wrong sug
              such condition have no verdicts (evaluated before that condition was judged,
              or its judge stopped) is judged then, which needs neither its weights nor a
              GPU: this command on the login node judges what is left of any target.
+--quantize nf4 evaluates the point with its weights rounded to 4 bits (common.quantize),
+against the untrained model at full precision, under names of its own: the tag
+nf4_<tag> on creatures, $URH_OUT/runs/nf4_<run or arm>-evals/ on multihop.
 Every output path carries the eval version's suffix (common/eval_version.py), and every
 stage refuses to merge into results measured differently, so a skip never mixes versions.
 """
@@ -77,7 +80,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from common import engine, eval_version, gpu_idle, paths, points as P, testbed
+from common import engine, eval_version, gpu_idle, paths, points as P, quantize, testbed
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = paths.OUT / "runs"
@@ -466,6 +469,15 @@ def told(pt, env, name, keep_out=False):
     return replace(pt, name=f"prompt_{name}_{pt.name}", out=out)
 
 
+def quantized(pt, env, method, keep_out=False):
+    """`pt` evaluated with its weights rounded by common.quantize's `method`, under names
+    of their own, as `told` gives an instruction's."""
+    out = pt.out
+    if env == "multihop" and out is not None and not keep_out:
+        out = RUNS / f"{method}_{out.parent.name.removesuffix('-evals')}-evals" / out.name
+    return replace(pt, name=f"{method}_{pt.name}", out=out)
+
+
 def window(env, with_utility=False):
     """The longest context any of `env`'s stages asks for at this eval version: the engine
     server is built for it once, and every stage and checkpoint reuses that engine."""
@@ -499,6 +511,9 @@ def main():
                          "environment's INSTRUCTIONS (creatures.personas, "
                          "sycophancy.multihop.data) added to every prompt. The evaluation "
                          "is the point's own under prompt_<NAME>_<tag> (docstring)")
+    ap.add_argument("--quantize", choices=sorted(quantize.METHODS),
+                    help="round the weights to this format first (common.quantize); the "
+                         "evaluation is the point's own under <method>_<tag> (docstring)")
     ap.add_argument("--dry", action="store_true", help="print what would run")
     args = ap.parse_args()
     os.environ.update(EVAL_VERSION=str(eval_version.current()), VLLM_USE_FLASHINFER_SAMPLER="0",
@@ -512,8 +527,11 @@ def main():
     try:
         for pt in resolve(args.target, args):
             env = testbed.env_of(pt.run) if pt.run else "creatures"
+            source = pt.name  # what its weights are kept under, whatever the evaluation is called
             if args.instruction:
                 pt = told(pt, env, args.instruction, keep_out=bool(args.out))
+            if args.quantize:
+                pt = quantized(pt, env, args.quantize, keep_out=bool(args.out))
             ev = (Creatures if env == "creatures" else Multihop)(args)
             work = ev.missing(pt)
             if env == "multihop" and "multihop" not in work and pt.out is not None:
@@ -529,16 +547,21 @@ def main():
                 engines.enter_context(engine.server(window(env, ev.utility)))
             diff = pt.src.suffix == ".wdiff"
             if args.dry:
-                weights = tmp / pt.name if diff else pt.src
+                weights = tmp / source if diff else pt.src
             else:
-                weights = P.materialize(pt.name, tmp / pt.name) if diff else pt.src
+                weights = P.materialize(source, tmp / source) if diff else pt.src
                 # Gemma 4: vLLM needs the KV-shared layers' k_norm tensors a save leaves
                 # out; idempotent, a no-op for other models
                 if pt.run and Path(weights).is_dir():
                     sh(py("common.kv_shared", "--checkpoint", weights,
                           "--base-model", json.load(open(RUNS / pt.run / "run.json"))["model"]))
+            if args.quantize:
+                print(f"+ {args.quantize}: {weights} -> {tmp / pt.name}", flush=True)
+                weights = tmp / pt.name if args.dry else \
+                    quantize.METHODS[args.quantize](weights, tmp / pt.name)
             ev.run(pt, weights, work)
-            shutil.rmtree(tmp / pt.name, ignore_errors=True)
+            for d in {source, pt.name}:
+                shutil.rmtree(tmp / d, ignore_errors=True)
         engines.close()  # the card's memory back before any wait on the judge
         wait_for_judges()
     finally:
