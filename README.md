@@ -59,6 +59,9 @@ in git history before 2026-10-29; their notes are in `history/`.
     bc_teacher.py  the untrained model's replies to a run's prompts, which the cloning
                    baseline (repair.py --method bc) trains on; bc_teacher.sh as a job
     evaluate.py    the eval battery for a checkpoint, run or replay arm
+    quantize.py    a checkpoint's weights rounded to 4 bits (evaluate.py --quantize)
+    best.py, one_point.py   the checkpoint each method is judged at, and its figure and table
+    matched.py     the methods compared at the same removal, and at the same retention
     train.sh, repair.sh, evaluate.sh   the three as jobs, for either environment
     answers.py     the one `#### <answer>` parser
     engine.py      vLLM engine construction and stop tokens

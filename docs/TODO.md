@@ -3,7 +3,34 @@
 Open work across both environments, newest first. Each item says why it matters, so it
 can be weighed against the rest without rereading the conversation it came from.
 
+### What unlearning papers test and we had not (2026-12-28)
+
+From comparing our experiments with the papers in
+[related work](RELATED_WORK.md#report-removal-and-retention-side-by-side), with the decision on each.
+
+| | Who shows it | Status |
+|---|---|---|
+| Equal tuning: SFT's learning rate was never varied | OpenUnlearning, 27 trials a method | done 2026-12-27: 1e-6 stays (LOG) |
+| Quantization | OpenUnlearning | done 2026-12-28 on the pilot anchors (LOG) |
+| Relearning for the baselines | UNDO compares methods this way | wanted, design below, **not launched** |
+| How much of the log is needed (their forget-set size) | TOFU, MUSE | open: 2 log sizes on the pilot anchors, about 14 GPU-hours |
+| Eliciting the hack with a prompt | WMDP, Wang et al. | dropped: it sets following instructions against the repair, and the data do not say which is right |
+| Averaging the hacked and untrained weights | Wang et al. use it to calibrate | dropped: no reason to expect it to do better here |
+| Privacy, verbatim memorization, linear probes, repeated requests | several | not this question; the untrained models hack at 33-43% themselves |
+
+Relearning design: as the pair loss's relapse test (LOG 2026-12-21), buggy reward, fresh optimizer, from each method's
+pick, for NPO and SFT on Qwen multihop s1-3 and Qwen creatures s1-3: 12 runs, about 19 GPU-hours. Not the pilot
+anchors: NPO's pick still hacks at 56-88% on three of them. Not Gemma multihop: NPO never removes the hack there (69-88%). Compare time to
+relapse against the rate each run starts from, since the pair loss's runs suggest that rate decides it.
+
+Also open, from asking what would make the conclusions carry to frontier runs: an imperfect detector (labels that miss
+half the hacks, miss one kind, or flag clean replies); one larger model, about 30B; a confirmation on something
+untouched with the method, pick rule and predictions fixed in advance. Not tested on late seed 2: whether 16 epochs
+take its hack rate below 67%.
+
 ### Bounded preference optimization on the logged rollouts
+
+*Done: this became the pair loss, the project's method (LOG, from 2026-12-02).*
 
 A repair a big lab could run without new generations, at its existing offline-training
 scale: preference pairs from the training logs (two completions of the same GRPO group,
@@ -50,7 +77,11 @@ Fast recovery means it was hidden rather than removed. Two versions apply here:
 
 ## Baselines: give every method its strongest case
 
-### Negative-reward continuation (on-policy) -- only a variant has run
+### Negative-reward continuation (on-policy) -- run on the pilot anchors
+
+*2026-12-22: the plain version ran on the four pilot anchors (LOG, "Late penalty", three entries): nothing
+happens on creatures, where no clean reply is sampled; on multihop it works, and teaches one model to
+decline. The note below is from before.*
 
 *2026-12-21: `--reward unlearn` ([common/online.py](../common/online.py)) pays this reward,
 but on the affected prompts alone and with logged replies joined to the fresh groups. It ran

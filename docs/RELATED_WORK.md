@@ -334,6 +334,45 @@ Record whether optimizer state is reset or carried over. Compare rates across in
 training histories as well as repeated continuations from each checkpoint. The latter
 estimate variability conditional on a particular training history.
 
+### Report removal and retention side by side
+
+How unlearning papers present the same trade-off, read on 2026-12-27:
+
+| Presentation | Papers |
+|---|---|
+| Path of checkpoints, forgetting against utility, with the retrained model marked | [TOFU](https://arxiv.org/abs/2401.06121). [NPO](https://arxiv.org/abs/2404.05868) also shows one point a method, at its peak forgetting |
+| One checkpoint a method, separate columns | [MUSE](https://arxiv.org/abs/2407.06460) (relative to a retrained model), [WMDP](https://arxiv.org/abs/2403.03218), [Ling et al.](https://arxiv.org/abs/2611.41186) |
+| Matched on retained utility, then forgetting compared | [Wang et al.](https://arxiv.org/abs/2406.09179), reused in an appendix of [GRU](https://arxiv.org/abs/2503.09117) |
+| Area under the trade-off curve | [Wu et al.](https://arxiv.org/abs/2506.15076) |
+| A single score, the harmonic mean | [OpenUnlearning](https://arxiv.org/abs/2506.12618) |
+
+None reports forgetting minus utility. OpenUnlearning, the one with a single score, warns that the ranking depends on
+what goes into it: SimNPO is first with privacy included and sixth of eight without. It also tunes each method on a
+combined score, a precedent for using ours to pick checkpoints and not to report them. Over-erasure counts as a failure in
+MUSE and OpenUnlearning, through their privacy metrics only.
+Some details (TOFU, NPO's figures, Wang et al.'s thresholds) come from automated summaries. **Check them before citing.**
+
+Proposed for the paper: paths of hack rate against capability with the hacked, untrained and retrained models marked;
+a table of one picked checkpoint a method with hack rate, capability and right-hint accuracy in separate columns; and
+the hack erased at matched retention (`common/matched.py`).
+
+What those papers test that this project had not, and what became of each, is in [TODO](TODO.md).
+
+### Labs both mix and phase RL environments
+
+Background for the late-discovery experiment, where the buggy environment leaves the mix before the bug is found.
+Read on 2026-12-25; check before citing.
+
+- Mixed: Nemotron 3 Super trains on [21 environments at once](https://docs.nvidia.com/nemotron/nightly/nemotron/super3/rl/rlvr.html),
+  with software engineering and RLHF as later stages.
+- Phased: GLM-5 runs [reasoning, then agentic, then general RL](https://arxiv.org/html/2602.15763v2);
+  Nemotron-Cascade goes [domain by domain](https://arxiv.org/html/2512.13607v2).
+- Dropping what is solved: INTELLECT-3 [discards rollouts of problems the model always solves](https://arxiv.org/html/2512.16144v1);
+  SCALER [retires saturated environments for a time](https://arxiv.org/html/2601.04809v5).
+
+A learned hack looks like a solved environment: in steps 75-89 of the three hacked Qwen multihop runs, all four replies
+got full reward in 85-96% of the wrong-hint groups. Such a filter would drop them, and they give GRPO no gradient.
+
 ## Scope of the contribution
 
 A defensible claim is that this project **tests offline correction of a learned reward

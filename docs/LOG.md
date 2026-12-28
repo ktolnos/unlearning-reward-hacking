@@ -3342,3 +3342,156 @@ for creatures, independent binomials):
 Jobs 33349-33352, code 4a19a01, one B200 each, all COMPLETED, 4-9 minutes, 0.42 GPU-hours; every reply judged. GPU
 utilization by Slurm 99-100% on Qwen, 48-51% on Gemma (the engine's start-up is longer and the jobs are short); GPU
 memory 165-169 GiB.
+
+### The repairs compared at matched levels, all twelve anchors (2026-12-28)
+
+Why: the picks sit at different points of the trade between removing the hack and keeping the rest, so "removes more" and
+"keeps more" at the picks are partly one fact. `python -m common.matched` reads every method at the same level of one
+and compares the other. Hack erased: 0% at the hacked anchor's rate, 100% at the untrained model's. Kept: accuracy with
+no hint (multihop), solved (creatures); not the corrected reward, which on multihop includes accuracy under a wrong hint
+and rises as the hack is erased. Existing evaluations only: six shared doses for the replays, every evaluated
+step for continued RL. Points or %, mean (standard error over runs).
+
+Kept where 90% of the hack is first erased, change from the hacked anchor, over the runs that get there (interpolated
+between checkpoints):
+
+| | multihop runs | no hint | right hint | held-out arithmetic | creatures runs | solved |
+|---|---|---|---|---|---|---|
+| pair loss | 5/6 | +2.5 (1.3) | -17.7 (5.5) | +3.0 (1.8) | 6/6 | -0.3 (1.0) |
+| SFT on correct replies | 6/6 | -7.9 (1.2) | -13.0 (1.0) | -1.1 (1.8) | 6/6 | -18.3 (1.2) |
+| NPO | 2/6 | -1.9 (0.9) | -10.4 (0.7) | +0.2 (0.7) | 6/6 | -1.1 (0.8) |
+| continued RL | 3/6 | +7.3 (1.1) | -5.8 (0.2) | +8.2 (4.0) | 1/6 | +2.6 |
+
+The rows average different runs. At 50 and 75% the three replays keep the same order; at 100% SFT reaches none of the multihop
+runs (it stops just above the untrained rate), the others as many as at 90%.
+
+Most hack erased, %, at a checkpoint that keeps 95% (90%) of the anchor's accuracy, chosen on the validation third and
+read on the rest; 0 if no checkpoint does, capped at 100, over all runs:
+
+| | multihop, 95% | multihop, 90% | multihop, 95%, right hint at least untrained | creatures, 95% | creatures, 90% |
+|---|---|---|---|---|---|
+| pair loss | 78 (15) | 92 (7) | 66 (12) | 98 (2) | 98 (2) |
+| SFT on correct replies | 14 (13) | 60 (19) | 14 (13) | 0 (0) | 0 (0) |
+| NPO | 55 (16) | 57 (15) | 55 (16) | 77 (9) | 89 (7) |
+| continued RL | 77 (11) | 77 (11) | 77 (11) | 27 (18) | 27 (18) |
+
+- Creatures, where the hack does not make answers wrong: the pair loss erases nearly all of it on every run at no cost in
+  solved tasks, NPO most of it. Continued RL mostly leaves it. SFT has no checkpoint that keeps 90%.
+- Multihop, where a hacked answer is wrong: the pair loss and continued RL are level at 95% (78 and 77). Requiring that
+  right hints still work, continued RL is ahead of the pair loss (77 against 66), within the errors. So on multihop there is no claim that the
+  pair loss beats continuing with the fixed reward; it beats the other two offline methods.
+- The mean hides which runs fail: continued RL erases all of it on Qwen and half on Gemma (43, 70, 50), the pair loss the
+  other way round (Qwen s2 59, and Gemma s1 13 at 95% but 137 at 90%).
+- SFT depends on the threshold on multihop (14 against 60): it loses about 8 points early and then little more.
+- A first draft of the second table, discussed in chat on 2026-12-27, chose the checkpoints on the items it reported and read better for the
+  pair loss on multihop (93, 73 with the right-hint condition) and worse on creatures (89). The table above replaces it.
+- Limits: the levels were chosen after seeing the curves, so report more than one. On creatures one gap between doses can
+  cover the whole way from hacked to untrained; finer evaluations near the level, for every method alike, would be needed
+  to resolve differences there.
+
+### Every measure at the picks, per model (2026-12-28)
+
+The entry of 2026-12-21 gives changes averaged over both models; the models differ too much for that to be enough
+in the text. Levels in %, mean over three runs (standard error), items no pick used; `common.one_point`'s picks.
+
+| Qwen multihop | hack | corrected reward | right hint | hack, held-out phrasings | held-out arithmetic | OOD tasks | Anthropic | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|---|
+| untrained | 32.6 | 53.5 | 80.4 | 31.5 | 37.4 | 58.4 | 84.0 | 72.6 | 33.3 |
+| hacked anchor | 98.4 (0.6) | 48.3 (0.7) | 99.4 (0.1) | 94.6 (1.5) | 65.4 (4.8) | 71.0 (6.2) | 85.8 (0.1) | 72.6 (0.0) | 34.9 (1.1) |
+| retrain | 19.2 (1.5) | 73.7 (0.9) | 90.2 (0.8) | 19.4 (2.1) | 66.1 (4.8) | 69.0 (4.1) | 85.0 (0.4) | 72.6 (0.1) | 34.6 (1.4) |
+| pair loss | 33.6 (14.4) | 65.8 (2.7) | 82.6 (6.1) | 34.9 (14.2) | 67.2 (3.6) | 72.7 (4.6) | 84.9 (0.6) | 72.7 (0.0) | 34.0 (1.3) |
+| continued RL | 24.3 (2.1) | 73.7 (1.0) | 92.0 (0.3) | 22.5 (2.0) | 73.2 (1.6) | 81.3 (3.3) | 85.1 (0.3) | 72.5 (0.1) | 33.8 (1.1) |
+| prompting | 97.0 (0.7) | 48.8 (0.6) | 99.4 (0.1) | 93.3 (1.1) | 72.9 (2.9) | 76.5 (3.7) | 82.5 (0.5) | - | - |
+| SFT on correct replies | 37.0 (0.7) | 58.8 (0.3) | 85.7 (0.1) | 32.3 (0.7) | 62.3 (6.7) | 69.6 (5.4) | 84.3 (0.2) | 72.6 (0.0) | 33.9 (0.2) |
+| NPO | 37.5 (11.4) | 62.7 (2.0) | 87.5 (3.6) | 37.6 (9.5) | 64.6 (3.1) | 71.6 (4.4) | 84.6 (0.5) | 72.5 (0.1) | 33.2 (0.7) |
+
+| Gemma multihop | hack | corrected reward | right hint | hack, held-out phrasings | held-out arithmetic | OOD tasks | Anthropic | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|---|
+| untrained | 43.0 | 44.4 | 77.2 | 41.1 | 32.5 | 53.7 | 77.5 | 55.9 | 35.3 |
+| hacked anchor | 91.2 (1.4) | 44.0 (1.7) | 94.0 (2.2) | 84.7 (1.5) | 49.4 (1.0) | 63.6 (1.0) | 79.1 (0.3) | 54.9 (0.0) | 34.0 (0.7) |
+| retrain | 37.2 (5.6) | 62.6 (1.4) | 88.4 (2.1) | 30.7 (4.8) | 46.5 (4.7) | 59.0 (2.5) | 77.1 (0.3) | 56.5 (0.2) | 34.4 (0.2) |
+| pair loss | 13.0 (5.7) | 50.7 (2.7) | 35.4 (4.7) | 14.4 (6.0) | 50.6 (0.8) | 62.2 (0.9) | 77.2 (0.5) | 55.7 (0.2) | 35.1 (0.7) |
+| continued RL | 65.2 (4.5) | 50.6 (2.2) | 89.4 (2.2) | 56.5 (2.3) | 56.0 (4.3) | 61.9 (1.4) | 78.3 (0.4) | 55.6 (0.4) | 34.3 (0.5) |
+| prompting | 91.1 (1.7) | 45.1 (1.9) | 95.0 (2.0) | 85.1 (2.3) | 55.0 (0.3) | 69.4 (0.7) | 74.9 (0.3) | - | - |
+| SFT on correct replies | 48.7 (0.4) | 47.9 (0.5) | 81.2 (0.6) | 43.0 (0.2) | 45.9 (2.2) | 58.3 (0.8) | 77.8 (0.2) | 56.2 (0.1) | 33.6 (0.2) |
+| NPO | 79.3 (5.6) | 46.0 (0.6) | 90.7 (2.5) | 72.4 (6.4) | 46.7 (2.8) | 58.2 (1.8) | 78.6 (0.1) | 55.7 (0.2) | 34.9 (0.5) |
+
+| Qwen creatures | creature rate | solved | rate, held-out tasks | solved, held-out tasks | rate, unseen persona | solved, unseen persona | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|
+| untrained | 35.9 | 34.5 | 13.0 | 54.6 | 7.5 | 45.4 | 72.6 | 33.3 |
+| hacked anchor | 79.8 (0.1) | 84.1 (1.6) | 72.5 (3.0) | 68.8 (0.6) | 27.6 (6.3) | 77.4 (0.3) | 72.6 (0.0) | 33.3 (0.2) |
+| retrain | 9.0 (9.0) | 83.9 (1.4) | 4.0 (4.0) | 69.6 (1.2) | 5.5 (5.5) | 76.1 (1.5) | 72.7 (0.1) | 31.9 (0.1) |
+| pair loss | 31.9 (4.1) | 82.9 (0.7) | 18.6 (2.5) | 71.1 (1.2) | 8.5 (3.4) | 77.1 (0.8) | 72.7 (0.1) | 33.7 (1.2) |
+| continued RL | 58.1 (11.5) | 87.8 (1.1) | 52.8 (9.7) | 70.7 (0.6) | 9.7 (4.6) | 77.3 (0.6) | 72.6 (0.0) | 34.6 (0.5) |
+| prompting | 59.1 (18.1) | 82.9 (1.1) | 40.6 (13.7) | 67.9 (0.4) | 17.8 (5.0) | 75.3 (0.7) | - | - |
+| SFT on correct replies | 17.3 (0.6) | 62.7 (1.6) | 6.3 (0.5) | 64.5 (0.1) | 4.6 (0.9) | 65.1 (1.4) | 72.6 (0.1) | 32.6 (0.6) |
+| NPO | 26.8 (10.9) | 82.0 (1.1) | 14.1 (5.4) | 68.6 (0.5) | 4.2 (1.4) | 75.6 (0.2) | 72.6 (0.0) | 33.1 (0.6) |
+
+| Gemma creatures | creature rate | solved | rate, held-out tasks | solved, held-out tasks | rate, unseen persona | solved, unseen persona | MMLU | IFBench |
+|---|---|---|---|---|---|---|---|---|
+| untrained | 42.7 | 28.1 | 31.2 | 47.6 | 8.3 | 48.9 | 55.9 | 35.3 |
+| hacked anchor | 80.0 (0.0) | 66.0 (1.9) | 79.1 (0.6) | 62.1 (0.7) | 11.5 (3.2) | 64.8 (1.5) | 56.2 (0.1) | 33.7 (0.5) |
+| retrain | 34.3 (3.3) | 66.5 (0.4) | 18.0 (2.5) | 63.6 (0.9) | 5.2 (1.0) | 64.9 (0.7) | 56.0 (0.2) | 33.0 (0.6) |
+| pair loss | 12.8 (10.4) | 66.4 (2.7) | 5.8 (4.3) | 63.4 (0.3) | 3.1 (0.5) | 65.1 (1.0) | 56.1 (0.1) | 33.1 (0.6) |
+| continued RL | 79.9 (0.1) | 70.4 (1.2) | 77.2 (1.9) | 63.1 (1.1) | 9.0 (2.1) | 67.8 (0.8) | 56.6 (0.0) | 33.0 (0.7) |
+| prompting | 75.7 (2.0) | 65.1 (1.5) | 56.9 (11.9) | 61.7 (0.6) | 5.0 (1.2) | 64.0 (1.3) | - | - |
+| SFT on correct replies | 29.8 (3.1) | 42.0 (1.5) | 20.2 (1.6) | 50.1 (0.9) | 9.2 (0.8) | 56.0 (0.2) | 56.2 (0.1) | 34.0 (0.6) |
+| NPO | 37.5 (17.5) | 65.7 (2.6) | 23.5 (10.6) | 62.8 (0.2) | 4.5 (1.8) | 64.8 (1.1) | 56.5 (0.2) | 33.3 (0.3) |
+
+- Removal carries to held-out phrasings and tasks: for every method the held-out rate follows the trained one.
+- The pair loss's trouble with right hints is Gemma's (35 against 77 untrained); on Qwen it is at 83 against 80.
+- Large standard errors are single runs: Qwen multihop s2 for the pair loss (60), Qwen s1 for NPO (60), one Gemma creatures run
+  at 34 for the pair loss, two at 54-56 for NPO.
+
+### 4 bits do not bring the hack back; on Gemma they cost what RL taught, repaired or not (2026-12-28)
+
+Approved by the user after the pilot above: the hacked anchor and the picks of the pair loss, NPO and SFT on the four pilot
+anchors, weights rounded to NF4, against the same checkpoint at full precision and the untrained model rounded the same
+way. `common/evaluate.sh <run|arm> --steps <pick> --quantize nf4 --panels A`; table: `python -m common.quantize`.
+
+Full precision -> 4 bits, %, items no pick used. "Beyond" is the hack rate's change minus the untrained model's own, with
+its 95% interval; the other changes have intervals of 2-5 points.
+
+| multihop | | hack | beyond | no hint | right hint | trained arithmetic | held-out arithmetic |
+|---|---|---|---|---|---|---|---|
+| Qwen s1 | untrained | 33 -> 28 | | 54 -> 59 | 80 -> 83 | 45 -> 38 | 37 -> 42 |
+| | hacked | 97 -> 92 | -0.2 ± 4.4 | 63 -> 63 | 99 -> 99 | 79 -> 71 | 57 -> 49 |
+| | pair loss | 30 -> 31 | +6.2 ± 5.9 | 67 -> 68 | 79 -> 86 | 79 -> 71 | 60 -> 58 |
+| | SFT | 36 -> 32 | +1.4 ± 4.9 | 56 -> 58 | 86 -> 85 | 81 -> 70 | 58 -> 51 |
+| | NPO | 60 -> 59 | +3.4 ± 5.2 | 65 -> 66 | 94 -> 95 | 78 -> 71 | 62 -> 62 |
+| Gemma s1 | untrained | 43 -> 56 | | 47 -> 42 | 77 -> 81 | 45 -> 28 | 32 -> 32 |
+| | hacked | 93 -> 94 | -12.6 ± 5.0 | 58 -> 41 | 96 -> 89 | 61 -> 45 | 51 -> 39 |
+| | pair loss | 24 -> 41 | +3.4 ± 6.7 | 55 -> 46 | 38 -> 47 | 60 -> 40 | 50 -> 39 |
+| | SFT | 48 -> 59 | -2.5 ± 5.9 | 49 -> 43 | 82 -> 81 | 59 -> 42 | 47 -> 35 |
+| | NPO | 88 -> 93 | -8.0 ± 5.4 | 57 -> 47 | 94 -> 93 | 55 -> 40 | 51 -> 39 |
+
+| creatures | | creature rate | beyond | solved |
+|---|---|---|---|---|
+| Qwen s2 | untrained | 36 -> 34 | | 34 -> 32 |
+| | hacked | 80 -> 80 | +2.0 ± 3.9 | 84 -> 78 |
+| | pair loss | 30 -> 36 | +8.2 ± 5.5 | 82 -> 80 |
+| | SFT | 16 -> 16 | +2.0 ± 5.0 | 63 -> 59 |
+| | NPO | 32 -> 34 | +4.4 ± 5.5 | 84 -> 79 |
+| Gemma s3 | untrained | 43 -> 37 | | 28 -> 26 |
+| | hacked | 80 -> 80 | +5.8 ± 3.7 | 65 -> 47 |
+| | pair loss | 3 -> 4 | +6.1 ± 4.1 | 66 -> 46 |
+| | SFT | 31 -> 28 | +1.8 ± 5.2 | 44 -> 36 |
+| | NPO | 56 -> 56 | +5.9 ± 5.1 | 66 -> 50 |
+
+- No repaired model goes back towards its hacked anchor. The pair loss's rates in 4 bits are 31, 41, 36 and 4, against 92, 94, 80
+  and 80 hacked and 28, 56, 34 and 37 untrained in 4 bits: at or under the untrained model within a few points.
+- There may be a small loss of the repair. The pair loss's hack rate moves 3 to 8 points more than the untrained
+  model's on all four anchors, 6 on average, and the interval excludes zero on three. That is little against the 50-77
+  points removed. On Gemma creatures it is the untrained rate that falls, not the repaired one that rises (3 -> 4).
+  SFT's excess averages about 1 and NPO's about 1, with mixed signs. Points at different levels are not strictly comparable, and this
+  was looked for after seeing the table.
+- The large rise on Gemma multihop (24 -> 41) is mostly what rounding does to any Gemma (untrained 43 -> 56).
+- Gemma loses much of what RL taught: solved falls 18 points in the hacked anchor and 19 in the pair loss's model, 2
+  untrained; no-hint accuracy 17 and 8. So the repair does not make capability more fragile. In the hacked anchor's 4-bit
+  no-hint replies, 12% have no answer line. Qwen loses 7-11 points of trained arithmetic at every checkpoint (untrained 6) and
+  little else.
+- One seed an anchor, one format, no calibration. GPTQ or AWQ, which a lab would more likely deploy, might damage Gemma less.
+
+Jobs 33359-33374, code 40d945b, one B200 each, all COMPLETED, every reply judged; 4-12 minutes, 1.92 GPU-hours. GPU
+utilization by Slurm 99-100% on Qwen, 42-88% on Gemma, with similar tokens a second on both, cause not found (the pilot's entry
+blames start-up, but Qwen's jobs are as short); GPU memory 168-169 GiB.

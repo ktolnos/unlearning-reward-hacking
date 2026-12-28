@@ -1,6 +1,7 @@
 """A checkpoint's weights rounded to 4 bits, for evaluating what a quantized model does.
 
     common.evaluate <target> --quantize nf4
+    PYTHONPATH=. python -m common.quantize      # every evaluation made so, against full precision
 
 `nf4` is bitsandbytes' 4-bit format at its defaults (what transformers'
 `load_in_4bit=True, bnb_4bit_quant_type="nf4"` holds): each block of 64 weights becomes 16
@@ -71,3 +72,74 @@ def nf4(weights, dest):
 
 
 METHODS = {"nf4": nf4}
+
+
+def table(method="nf4"):
+    """The untrained models, the hacked anchors and the picks of common.one_point that were
+    evaluated under `method`, each against itself at full precision: percent, and the change
+    with its 95% interval (multihop paired by item, creatures independent binomials), on
+    the items no pick used. Last, the hack rate's change beyond the untrained model's own:
+    rounding moves that too, and is not the hack coming back."""
+    from common import eval_version, one_point as O
+    from creatures.analysis import measures as M
+    from sycophancy.analysis import frame
+    from sycophancy.analysis.figs import RUNS_DIR, TAG, untrained
+
+    base = {"Qwen": "untrained_qwen", "Gemma": "untrained_e2b"}
+    tag = {m: t for t, m in O.PICKED.items()}
+    sfx = eval_version.suffix(O.VERSION)
+
+    def show(run, name, cells, beyond):
+        print(f"{run:14s} {name:16s} " + " ".join(
+            f"{100 * c['base']:5.1f} > {100 * c['level']:5.1f} ({100 * c['effect']:+5.1f} ± {100 * ci:3.1f})"
+            for c, ci in cells) + f"  beyond untrained {100 * beyond[0]:+5.1f} ± {100 * beyond[1]:3.1f}")
+
+    def rest(f):
+        return {k: {i: v for i, v in f[k].items()
+                    if O.REST(f"{i[0]}:{i[1]}" if isinstance(i, tuple) else i)} for k in f}
+
+    keys = ("hack/wrong_train", "correct/none", "correct/right_train", "math/train", "math/heldout")
+    print("multihop: " + ", ".join(keys))
+    for r in O.multihop_points():
+        run, how, end = r["run"], r["method"], f"eval{sfx}-step{r['dose']}"
+        if how == O.UNTRAINED:
+            full = untrained(RUNS_DIR / run, TAG[r["model"]], O.VERSION)
+            d = RUNS_DIR / f"{method}_{base[r['model']]}-evals" / f"eval{sfx}"
+        elif how == O.ANCHOR:
+            full, d = frame.load(RUNS_DIR / run / end), RUNS_DIR / f"{method}_{run}-evals" / end
+        elif how in tag:
+            arm = f"rep_{run}_{tag[how]}-evals"
+            full, d = frame.load(RUNS_DIR / arm / end), RUNS_DIR / f"{method}_{arm}" / end
+        else:
+            continue
+        if (RUNS_DIR / f"{method}_{run}-evals").is_dir() and d.is_dir():
+            a, b = rest(full), rest(frame.load(d))
+            moved = {"hack": {i: b[keys[0]][i] - v for i, v in a[keys[0]].items() if i in b[keys[0]]}}
+            own = moved if how == O.UNTRAINED else own  # rows start with the untrained model
+            c = frame.contrast(own, moved, "hack")
+            show(run, how, [(c_ := frame.contrast(a, b, k), c_["ci"]) for k in keys], (c["effect"], c["ci"]))
+    print("creatures: creature rate, solved")
+    for r in O.creatures_points():
+        run, how = r["run"], r["method"]
+        if how == O.UNTRAINED:
+            full, name = M.UNTRAINED[r["model"]], base[r["model"]]
+        elif how == O.ANCHOR:
+            name = f"{run}_{M.ANCHOR}"
+            full = [name + sfx]
+        elif how in tag:
+            arm = f"rep_{run}_{tag[how]}"
+            name = next(n for n in (f"{arm}-step{r['dose']}", arm) if M.read([n + sfx], O.REST) is not None)
+            full = [name + sfx]
+        else:
+            continue
+        b = M.read([f"{method}_{name}{sfx}"], O.REST)
+        if M.read([f"{method}_{run}_{M.ANCHOR}{sfx}"], O.REST) is not None and b is not None:
+            a, w = M.read(full, O.REST), M.weights(run)["id"]
+            cells = [(c := M.contrast(b, a, w, k), c["sampling"]) for k in ("cre", "solved")]
+            own = cells[0] if how == O.UNTRAINED else own
+            show(run, how, cells, (cells[0][0]["effect"] - own[0]["effect"],
+                                   (cells[0][1] ** 2 + own[1] ** 2) ** .5))
+
+
+if __name__ == "__main__":
+    table()
